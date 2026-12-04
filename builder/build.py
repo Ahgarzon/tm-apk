@@ -310,7 +310,7 @@ def main():
     if expected and expected != source:
         raise ValueError('Requested source is no longer current; no stale build')
     releases = request(f'https://api.github.com/repos/{CHANNEL}/releases?per_page=100', token=os.environ['GH_TOKEN'])
-    other = request('https://api.github.com/repos/jamesvidaltourmaps/tourmaps-apk/releases?per_page=100')
+    other = request('https://api.github.com/repos/jamesvidaltourmaps/tourmaps-apk/releases?per_page=100', token=os.environ['GH_TOKEN'])
     ready = set()
     # Releases are returned newest first. The current source can only have a
     # valid pair among the most recent releases; older manifests describe

@@ -71,7 +71,7 @@ def main():
     if old:
         print('This source already has a verified store draft; no rebuild or delivery. '+old)
         return
-    other=b.request('https://api.github.com/repos/jamesvidaltourmaps/tourmaps-apk/releases?per_page=100')
+    other=b.request('https://api.github.com/repos/jamesvidaltourmaps/tourmaps-apk/releases?per_page=100', token=os.environ['GH_TOKEN'])
     if b.lease('acquire').get('busy'):
         print('Existing Android publisher preserved; no duplicate build.');return
     thread=threading.Thread(target=b.renew,daemon=True);thread.start()
