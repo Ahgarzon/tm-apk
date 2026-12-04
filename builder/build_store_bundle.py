@@ -118,7 +118,7 @@ def main():
         b.run('store-bundle-build',[b.ROOT/'flutter/bin/flutter','build','appbundle','--release','--no-pub',
             '--build-name='+version,'--build-number='+str(number),'--dart-define=ENABLE_TOURMAPS_JARVIS=true',
             '--dart-define=TOURMAPS_API_BASE_URL=https://tourmaps-api-62-171-153-218.sslip.io',
-            '--dart-define=TOURMAPS_JARVIS_URL=https://jarvis.angelszs.site/api/v1/tourist/chat',*realtime],b.SOURCE_DIR,env)
+            '--dart-define=TOURMAPS_JARVIS_URL=https://tourmaps-api-62-171-153-218.sslip.io/api/v1/tourist/chat',*realtime],b.SOURCE_DIR,env)
         bundle=b.SOURCE_DIR/'build/app/outputs/bundle/release/app-release.aab'
         verify_signed_jar(bundle,key,signing['keyAlias'],env,java_bin,CHANNELS['original']['cert'])
         tool=b.ROOT/'bundletool.jar'
