@@ -427,8 +427,8 @@ def main():
         for tag, asset, manifest_file, manifest in candidates:
             channel = manifest['channel'].split('-')[0]
             run('release-draft-'+channel, ['gh', 'release', 'create', tag, '--repo', CHANNEL, '--draft', '--prerelease',
-             '--target', os.environ['GITHUB_SHA'], '--title', f'TourMaps {version}+{number} â€” {channel} Android',
-             '--notes', f'Fuente revisada: {source}. Canal {channel}, firma existente. ActualizaciÃ³n nativa sin borrar datos aprobada; validaciÃ³n fÃ­sica pendiente. No es Google Play.'], timeout=90)
+             '--target', os.environ['GITHUB_SHA'], '--title', f'TourMaps {version}+{number} — {channel} Android',
+             '--notes', f'Fuente revisada: {source}. Canal {channel}, firma existente. Actualización nativa sin borrar datos aprobada; validación física pendiente. No es Google Play.'], timeout=90)
             run('release-upload-'+channel, ['gh', 'release', 'upload', tag, asset, manifest_file, '--repo', CHANNEL], timeout=240)
         for tag, asset, manifest_file, manifest in candidates:
             if FAILED_RENEWAL.is_set() or latest_source() != source:

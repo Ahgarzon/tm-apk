@@ -165,7 +165,7 @@ def main():
             'artifact':{'filename':filename,'bytes':artifact.stat().st_size,'sha256':digest},
             'github_release_draft':True,'play_uploaded':False,'physical_qa':False,'whatsapp_sent':False}
         file=b.ROOT/MANIFEST;file.write_text(json.dumps(manifest,indent=2))
-        body=b.ROOT/'store-notes.md';body.write_text(f'Fuente: {source}. AAB firmado con la clave original existente. {changes}\n\nBorrador privado para carga posterior. Certificado de carga/versionCode en Play y QA fÃ­sica pendientes. No Google Play, no APK instalable, no envÃ­o WhatsApp.')
+        body=b.ROOT/'store-notes.md';body.write_text(f'Fuente: {source}. AAB firmado con la clave original existente. {changes}\n\nBorrador privado para carga posterior. Certificado de carga/versionCode en Play y QA física pendientes. No Google Play, no APK instalable, no envío WhatsApp.')
         b.run('store-draft-create',['gh','release','create',tag,'--repo',b.CHANNEL,'--draft','--prerelease',
             '--target',os.environ['GITHUB_SHA'],'--title',f'TourMaps {version}+{number} - carga Play (borrador)',
             '--notes-file',body],timeout=90)
