@@ -28,6 +28,7 @@ from channels import CHANNELS, next_number, version_name, identity
 from source_gate import verify_dedicated_api_source
 from realtime_config import android_realtime_defines
 from release_notes import notification_summary
+from lease_renewal import renew_owned
 
 CHANNEL = 'Ahgarzon/tm-apk'
 SOURCE = 'git@github.com:Ahgarzon/tourmaps-mobile-ios.git'
@@ -125,14 +126,7 @@ def lease(action, domain='release-android'):
 
 
 def renew():
-    while not STOP.wait(300):
-        try:
-            lease('renew')
-            if QA_OWNED:
-                lease('renew', 'qa-isolated')
-        except Exception:
-            FAILED_RENEWAL.set()
-            return
+    renew_owned(STOP, FAILED_RENEWAL, lease, lambda: QA_OWNED)
 
 
 def latest_source():

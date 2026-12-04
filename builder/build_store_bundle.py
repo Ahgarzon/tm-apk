@@ -147,8 +147,12 @@ def main():
         if not activity: raise ValueError('Launch activity missing')
         qa_env={k:v for k,v in env.items() if k not in {'TM_ORIGINAL_STOREPASS','TM_ORIGINAL_KEYPASS'}}
         qa=b.native_smoke(apk,qa_env,activity[1],'original')
-        if b.FAILED_RENEWAL.is_set() or b.latest_source()!=source or b.output(['git','status','--porcelain'],cwd=b.SOURCE_DIR):
-            raise ValueError('Lease, source or clean tree changed; no draft upload')
+        if b.FAILED_RENEWAL.is_set():
+            raise ValueError('Lease renewal not recovered; no draft upload')
+        if b.latest_source()!=source:
+            raise ValueError('Integrated source advanced; no draft upload')
+        if b.output(['git','status','--porcelain'],cwd=b.SOURCE_DIR):
+            raise ValueError('Source mutated during bundle/native QA; no draft upload')
         b.lease('check')
         artifact=b.ROOT/filename;shutil.copyfile(bundle,artifact)
         digest=hashlib.file_digest(artifact.open('rb'),'sha256').hexdigest()
