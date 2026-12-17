@@ -24,7 +24,7 @@ import zipfile
 from diagnostics import failure_category
 from native_qa import native_output, wait_until_booted, diagnose_crash, assert_no_target_crash
 from team_requests import check_environment
-from channels import CHANNELS, next_number, version_name, identity
+from channels import CHANNELS, next_number, version_name, identity, verified_pair
 from source_gate import verify_dedicated_api_source
 from realtime_config import android_realtime_defines
 from release_notes import notification_summary
@@ -294,6 +294,26 @@ def native_smoke(apk, env, activity, channel='pilot'):
         log.close()
 
 
+def list_releases(repo):
+    rows = []
+    for page in range(1, 21):
+        batch = request(f'https://api.github.com/repos/{repo}/releases?per_page=100&page={page}',
+                        token=os.environ['GH_TOKEN'])
+        rows.extend(batch)
+        if len(batch) < 100:
+            return rows
+    raise ValueError('Incomplete release history. Reconcile before publishing.')
+
+
+def already_built(releases, source):
+    def read(asset):
+        return request(asset['url'], token=os.environ['GH_TOKEN'], accept='application/octet-stream')
+    if verified_pair(releases, source, read):
+        print('Current source already has both verified signing channels; no rebuild.')
+        return True
+    return False
+
+
 def main():
     global SOURCE_ENV, COORD_ENV, QA_OWNED
     check_environment()
@@ -303,25 +323,8 @@ def main():
     expected = os.environ.get('REQUESTED_SOURCE', '')
     if expected and expected != source:
         raise ValueError('Requested source is no longer current; no stale build')
-    releases = request(f'https://api.github.com/repos/{CHANNEL}/releases?per_page=100', token=os.environ['GH_TOKEN'])
-    other = request('https://api.github.com/repos/jamesvidaltourmaps/tourmaps-apk/releases?per_page=100', token=os.environ['GH_TOKEN'])
-    ready = set()
-    # Releases are returned newest first. The current source can only have a
-    # valid pair among the most recent releases; older manifests describe
-    # superseded sources and needlessly exercise the asset CDN.
-    for release in releases[:4]:
-        if release['draft']:
-            continue
-        for asset in release['assets']:
-            if asset['name'] in {'tourmaps-release.json', 'map54-manifest.json'}:
-                manifest = request(asset['url'], token=os.environ['GH_TOKEN'], accept='application/octet-stream')
-                for name, config in CHANNELS.items():
-                    if (manifest.get('source_commit') == source and manifest.get('realtime_authority') == 'v2'
-                            and manifest.get('signing', {}).get('certificate_sha256') == config['cert']
-                            and manifest.get('qa', {}).get('native_runtime_smoke') is True):
-                        ready.add(name)
-    if ready == set(CHANNELS):
-        print('Current source already has both verified signing channels; no rebuild.')
+    releases = list_releases(CHANNEL)
+    if already_built(releases, source):
         return
     if os.environ.get('PREFLIGHT_ONLY', '').lower() == 'true':
         prepare_source(source)
@@ -335,6 +338,11 @@ def main():
     thread = threading.Thread(target=renew, daemon=True)
     thread.start()
     try:
+        # The prior owner may have finished between the initial read and the lease.
+        releases = list_releases(CHANNEL)
+        if already_built(releases, source):
+            return
+        other = list_releases('jamesvidaltourmaps/tourmaps-apk')
         qa_receipt = lease('acquire', 'qa-isolated')
         if qa_receipt.get('busy'):
             print('Another authorized native QA owns its reservation; no duplicate build or publication.')
