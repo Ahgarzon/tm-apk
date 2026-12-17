@@ -2,12 +2,40 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from channels import CHANNELS, identity, next_number, version_name
+from channels import CHANNELS, identity, next_number, version_name, verified_pair
 from source_gate import verify_dedicated_api_source
 from realtime_config import android_realtime_defines
 
 
 class Channels(unittest.TestCase):
+    def test_duplicate_guard_scans_past_drafts_and_checks_only_latest_pair(self):
+        def row(channel, number):
+            tag, apk = identity(channel, '1.0.1', number)
+            meta = {'source_commit': 'a'*40, 'version': '1.0.1', 'build_number': number,
+                    'channel': channel+'-not-Play-Store', 'realtime_authority': 'v2',
+                    'clean_tree_at_build': True, 'qa': {'native_runtime_smoke': True},
+                    'artifact': {'filename': apk, 'bytes': 13, 'sha256': 'e'*64},
+                    'signing': {'signature_verified': True, 'certificate_sha256': CHANNELS[channel]['cert']}}
+            return {'tag_name': tag, 'draft': False, 'assets': [
+                {'name': 'tourmaps-release.json', 'proof': meta},
+                {'name': apk, 'state': 'uploaded', 'size': 13, 'digest': 'sha256:'+'e'*64}]}
+        def check(rows, source='a'*40):
+            return verified_pair(rows, source, lambda asset: asset['proof'])
+        drafts = [{'draft': True, 'tag_name': 'v1.0.1-tourmaps-store'+str(i)} for i in range(110)]
+        old = {'tag_name': 'v1.0.0-tourmaps-pilot57', 'draft': False, 'assets': []}
+        one, two = row('pilot', 58), row('original', 58)
+        rows = drafts + [old, two, one]
+        self.assertTrue(check(rows))
+        self.assertFalse(check(rows, 'b'*40))
+        self.assertFalse(check(drafts))
+        with self.assertRaisesRegex(ValueError, 'Partial'):
+            check([one])
+        with self.assertRaisesRegex(ValueError, 'Partial'):
+            check([two, row('pilot', 59)])
+        one['assets'][1]['digest'] = 'sha256:'+'f'*64
+        with self.assertRaisesRegex(ValueError, 'Unverified'):
+            check(rows)
+
     def test_android_release_uses_the_same_firebase_event_authority_as_ios(self):
         config = {
             'project_info': {

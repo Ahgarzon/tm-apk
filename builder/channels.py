@@ -13,6 +13,47 @@ CHANNELS = {
 }
 
 
+def verified_pair(releases, source, read_manifest):
+    # Store drafts often sort ahead of published APKs. Select by channel and
+    # build number across pages, never by the first N positions in the list.
+    latest = {}
+    for row in releases:
+        match = re.fullmatch(r'v(\d+\.\d+\.\d+)-tourmaps-(pilot|original)(\d+)', row['tag_name'])
+        if not match or row['draft']:
+            continue
+        version, channel, number = match.groups()
+        if channel not in latest or int(number) > latest[channel][0]:
+            latest[channel] = int(number), version, row
+    current = set()
+    for channel, (number, version, row) in latest.items():
+        assets = {item['name']: item for item in row['assets']}
+        proof = assets.get('tourmaps-release.json')
+        if not proof:
+            raise ValueError('Missing release proof. Reconcile before publishing.')
+        meta = read_manifest(proof)
+        filename = identity(channel, version, number)[1]
+        apk = assets.get(filename)
+        artifact = meta.get('artifact', {})
+        if not (meta.get('build_number') == number and meta.get('version') == version
+                and meta.get('channel') == channel+'-not-Play-Store'
+                and re.fullmatch('[0-9a-f]{40}', meta.get('source_commit', ''))
+                and meta.get('clean_tree_at_build') is True
+                and meta.get('realtime_authority') == 'v2'
+                and meta.get('signing', {}).get('signature_verified') is True
+                and meta.get('signing', {}).get('certificate_sha256') == CHANNELS[channel]['cert']
+                and meta.get('qa', {}).get('native_runtime_smoke') is True
+                and apk and apk['state'] == 'uploaded' and apk['size'] > 0
+                and artifact.get('filename') == filename and artifact.get('bytes') == apk['size']
+                and re.fullmatch('[0-9a-f]{64}', artifact.get('sha256', ''))
+                and (not apk.get('digest') or apk['digest'] == 'sha256:'+artifact['sha256'])):
+            raise ValueError('Unverified release. Reconcile before publishing.')
+        if meta['source_commit'] == source:
+            current.add(channel)
+    if current and (current != set(CHANNELS) or len({v[0] for v in latest.values()}) != 1):
+        raise ValueError('Partial publication. Reconcile before sending another build.')
+    return current == set(CHANNELS)
+
+
 def next_number(releases):
     # +56 was reserved for James' local original candidate before this channel.
     maximum = 56
