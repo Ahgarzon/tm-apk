@@ -24,10 +24,12 @@ class IosArchive(unittest.TestCase):
             self.assertNotIn('${{', block)
 
     def test_signing_material_never_meets_the_release_token(self):
-        sign, keep = FLOW.split('- name: Keep encrypted results')
+        sign, keep = FLOW.split('- name: Publish the encrypted results')
         self.assertNotIn('GH_TOKEN', sign)
         self.assertNotIn('secrets.', keep)
-        self.assertIn('--draft', keep)
+        # Only the sealed files leave the runner; the server fetches them without a GitHub key.
+        self.assertIn('files=("$RUNNER_TEMP"/tourmaps-ios-out/*.cms)', keep)
+        self.assertIn('--prerelease --latest=false', keep)
         self.assertNotIn('upload-artifact', FLOW)
 
     def test_private_output_stays_in_the_encrypted_log(self):
