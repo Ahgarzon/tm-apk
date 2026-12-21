@@ -1,0 +1,49 @@
+import os
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FLOW = (ROOT / '.github/workflows/ios-store-archive.yml').read_text()
+SCRIPT = (ROOT / 'builder/build_ios_archive.sh').read_text()
+
+
+class IosArchive(unittest.TestCase):
+    def test_only_a_manual_run_of_main_by_the_owner_can_sign(self):
+        triggers = FLOW.split('permissions:')[0]
+        self.assertIn('workflow_dispatch:', triggers)
+        for other in ('push:', 'pull_request', 'schedule:', 'issue_comment', 'workflow_run'):
+            self.assertNotIn(other, triggers)
+        self.assertIn("github.actor_id == '114458437' && github.ref == 'refs/heads/main'", FLOW)
+        self.assertIn('environment: ios-signing', FLOW)
+        self.assertIn('runs-on: xcode-27\n', FLOW)  # Larger runners are billed.
+
+    def test_inputs_reach_the_shell_only_as_environment(self):
+        for block in re.findall(r'run: (?:\|\n(?:          .*\n)+|.*)', FLOW):
+            self.assertNotIn('${{', block)
+
+    def test_signing_material_never_meets_the_release_token(self):
+        sign, keep = FLOW.split('- name: Keep encrypted results')
+        self.assertNotIn('GH_TOKEN', sign)
+        self.assertNotIn('secrets.', keep)
+        self.assertIn('--draft', keep)
+        self.assertNotIn('upload-artifact', FLOW)
+
+    def test_private_output_stays_in_the_encrypted_log(self):
+        self.assertIn('build-full-client.sh >>"$log" 2>&1', SCRIPT)
+        self.assertNotIn('set -x', SCRIPT)
+        self.assertIn('BEGIN CERTIFICATE', (ROOT / 'builder/ios_recipient.pem').read_text())
+        self.assertNotIn('PRIVATE KEY', (ROOT / 'builder/ios_recipient.pem').read_text())
+
+    def test_does_not_upload_to_apple(self):
+        for word in ('altool', 'app-store-connect', 'APP_STORE_CONNECT'):
+            self.assertNotIn(word, SCRIPT + FLOW)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows may resolve bash to WSL')
+    def test_script_parses(self):
+        subprocess.run(['bash', '-n', 'builder/build_ios_archive.sh'], cwd=ROOT, check=True)
+
+
+if __name__ == '__main__':
+    unittest.main()
