@@ -1,4 +1,4 @@
-name: TourMaps iPhone signed archive draft
+name: TourMaps iPhone signed archive
 on:
   workflow_dispatch:
     inputs:
@@ -57,7 +57,7 @@ jobs:
           POD_LOCK_SHA: ${{ inputs.pod_lock_sha256 }}
           SWIFT_LOCK_SHA: ${{ inputs.swiftpm_lock_sha256 }}
         run: bash builder/build_ios_archive.sh
-      - name: Keep encrypted results as a draft only
+      - name: Publish the encrypted results for the TourMaps server
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,4 +68,4 @@ jobs:
           shopt -s nullglob
           files=("$RUNNER_TEMP"/tourmaps-ios-out/*.cms)
           [[ ${#files[@]} -gt 0 ]]
-          gh release create "ios-archive-$BUILD_NUMBER-$GITHUB_RUN_ID" "${files[@]}" --repo Ahgarzon/tm-apk --draft --prerelease --title "TourMaps iPhone $BUILD_NUMBER (borrador cifrado)" --notes "Resultado privado cifrado. No es una publicacion."
+          gh release create "ios-archive-$BUILD_NUMBER-$GITHUB_RUN_ID" "${files[@]}" --repo Ahgarzon/tm-apk --prerelease --latest=false --title "TourMaps iPhone $BUILD_NUMBER (archivo cifrado)" --notes "Archivo cifrado para el servidor de TourMaps. No se puede instalar ni abrir sin su llave."
