@@ -1,0 +1,71 @@
+name: TourMaps iPhone signed archive draft
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Exact current integrated source SHA; rejects stale source
+        required: true
+        type: string
+      build_number:
+        description: Unused App Store Connect build number
+        required: true
+        type: string
+      version:
+        description: App Store version
+        required: true
+        type: string
+      pod_lock_sha256:
+        description: Reviewed Podfile.lock SHA-256
+        required: true
+        type: string
+      swiftpm_lock_sha256:
+        description: Reviewed Package.resolved SHA-256
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  archive:
+    if: github.actor_id == '114458437' && github.ref == 'refs/heads/main'
+    environment: ios-signing
+    concurrency:
+      group: tourmaps-ios-store-archive
+      cancel-in-progress: false
+    runs-on: xcode-27
+    timeout-minutes: 110
+    steps:
+      - name: Read only the reviewed public builder at this workflow revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Test, sign and inspect the archive privately
+        env:
+          TOURMAPS_SOURCE_SSH_KEY: ${{ secrets.TOURMAPS_SOURCE_SSH_KEY }}
+          TOURMAPS_IOS_P12_BASE64: ${{ secrets.TOURMAPS_IOS_P12_BASE64 }}
+          TOURMAPS_IOS_P12_PASSWORD: ${{ secrets.TOURMAPS_IOS_P12_PASSWORD }}
+          TOURMAPS_IOS_PROFILE_BASE64: ${{ secrets.TOURMAPS_IOS_PROFILE_BASE64 }}
+          TOURMAPS_IOS_FIREBASE_PLIST_BASE64: ${{ secrets.TOURMAPS_IOS_FIREBASE_PLIST_BASE64 }}
+          TOURMAPS_FIREBASE_DATABASE_URL: ${{ secrets.TOURMAPS_FIREBASE_DATABASE_URL }}
+          REQUESTED_SOURCE: ${{ inputs.source_commit }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          BUILD_VERSION: ${{ inputs.version }}
+          POD_LOCK_SHA: ${{ inputs.pod_lock_sha256 }}
+          SWIFT_LOCK_SHA: ${{ inputs.swiftpm_lock_sha256 }}
+        run: bash builder/build_ios_archive.sh
+      - name: Keep encrypted results as a draft only
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]]
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/tourmaps-ios-out/*.cms)
+          [[ ${#files[@]} -gt 0 ]]
+          gh release create "ios-archive-$BUILD_NUMBER-$GITHUB_RUN_ID" "${files[@]}" --repo Ahgarzon/tm-apk --draft --prerelease --title "TourMaps iPhone $BUILD_NUMBER (borrador cifrado)" --notes "Resultado privado cifrado. No es una publicacion."
