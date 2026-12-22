@@ -17,7 +17,11 @@ class IosArchive(unittest.TestCase):
             self.assertNotIn(other, triggers)
         self.assertIn("github.actor_id == '114458437' && github.ref == 'refs/heads/main'", FLOW)
         self.assertIn('environment: ios-signing', FLOW)
-        self.assertIn('runs-on: xcode-27\n', FLOW)  # Larger runners are billed.
+        self.assertIn('runs-on: ${{ inputs.runner }}\n', FLOW)
+        # Only standard images: larger runners are billed even in public repositories.
+        options = re.search(r'options:\n((?:          - .*\n)+)', FLOW)[1]
+        self.assertEqual(re.findall(r'- (\S+)', options), ['macos-26', 'xcode-27'])
+        self.assertIn('default: macos-26', FLOW)
 
     def test_inputs_reach_the_shell_only_as_environment(self):
         for block in re.findall(r'run: (?:\|\n(?:          .*\n)+|.*)', FLOW):

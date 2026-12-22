@@ -49,8 +49,14 @@ rm "$work/source-key"
 unset GIT_SSH_COMMAND
 
 step tools
-sudo xcode-select -s /Applications/Xcode_27.2.app
-[[ "$(xcodebuild -version | head -1)" == 'Xcode 27.2' ]]
+# Apple accepts the iOS 26 SDK until April 2027 (ITMS-90725); 27.2 matches build 103.
+case "$RUNNER_IMAGE" in
+  macos-26) xcode=26.6 ;;
+  xcode-27) xcode=27.2 ;;
+  *) exit 1 ;;
+esac
+sudo xcode-select -s "/Applications/Xcode_$xcode.app"
+[[ "$(xcodebuild -version | head -1)" == "Xcode $xcode" ]]
 curl --fail --silent --show-error --location --retry 3 -o "$work/flutter.zip" \
   https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.47.5-stable.zip
 echo "d4dd908b5f8f65515831b6d68ae33307a813f2b68947dded7a1994ee5ea7cead  $work/flutter.zip" | shasum -a 256 -c - >>"$log"
