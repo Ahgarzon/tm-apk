@@ -83,7 +83,29 @@ export TOURMAPS_IOS_BUILD_NUMBER="$BUILD_NUMBER" TOURMAPS_IOS_BUILD_NUMBER_CONFI
 export TOURMAPS_IOS_EXPECTED_COMMIT="$REQUESTED_SOURCE" TOURMAPS_IOS_SOURCE_CONFIRMED=true
 export TOURMAPS_IOS_TEAM_ID=5M6876T8DW TOURMAPS_IOS_VERSION="$BUILD_VERSION"
 export TOURMAPS_REVIEWED_POD_LOCK_SHA256="$POD_LOCK_SHA" TOURMAPS_REVIEWED_SWIFTPM_LOCK_SHA256="$SWIFT_LOCK_SHA"
-bash tourmaps-ci/ios/build-full-client.sh >>"$log" 2>&1
+bash tourmaps-ci/ios/build-full-client.sh >>"$log" 2>&1 &
+recipe=$!
+# Public progress: fixed milestone names only, never a private log line.
+milestones=('All tests passed!|flutter-tests' 'Pod installation complete|pods' '\*\* TEST SUCCEEDED \*\*|native-tests'
+  'Full-client settings checks passed|signing-settings' 'Built .*\.ipa|signed-ipa' 'IPA identity/signature inspected|ipa-inspected')
+started=$SECONDS
+seen=''
+while kill -0 "$recipe" 2>/dev/null; do
+  sleep 60
+  for item in "${milestones[@]}"; do
+    name="${item##*|}"
+    if [[ " $seen " != *" $name "* ]] && grep -Eq "${item%|*}" "$log"; then
+      seen="$seen $name"
+      echo "$(date -u +%H:%M:%S)   $name ($(( (SECONDS - started) / 60 )) min)"
+    fi
+  done
+  if (( SECONDS - started > 315 * 60 )); then
+    stage=archive-time-limit
+    kill "$recipe"
+    exit 1
+  fi
+done
+wait "$recipe"
 
 step seal
 verified=build/tourmaps-full/verified

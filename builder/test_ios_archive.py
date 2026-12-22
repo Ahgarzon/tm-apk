@@ -33,7 +33,13 @@ class IosArchive(unittest.TestCase):
         self.assertNotIn('upload-artifact', FLOW)
 
     def test_private_output_stays_in_the_encrypted_log(self):
-        self.assertIn('build-full-client.sh >>"$log" 2>&1', SCRIPT)
+        self.assertIn('build-full-client.sh >>"$log" 2>&1 &', SCRIPT)
+        self.assertNotRegex(SCRIPT, r'\b(?:tail|cat|sed|head|less|more)\s[^\n|]*"\$log"')
+
+    def test_the_script_stops_before_the_job_so_the_log_is_sealed(self):
+        minutes = int(re.search(r'timeout-minutes: (\d+)', FLOW)[1])
+        self.assertLess(int(re.search(r'SECONDS - started > (\d+) \* 60', SCRIPT)[1]) + 15, minutes)
+        self.assertLessEqual(minutes, 360)
         self.assertNotIn('set -x', SCRIPT)
         self.assertIn('BEGIN CERTIFICATE', (ROOT / 'builder/ios_recipient.pem').read_text())
         self.assertNotIn('PRIVATE KEY', (ROOT / 'builder/ios_recipient.pem').read_text())
