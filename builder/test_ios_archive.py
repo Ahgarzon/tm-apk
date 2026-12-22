@@ -34,7 +34,7 @@ class IosArchive(unittest.TestCase):
 
     def test_private_output_stays_in_the_encrypted_log(self):
         self.assertIn('build-full-client.sh >>"$log" 2>&1 &', SCRIPT)
-        self.assertNotRegex(SCRIPT, r'(?:tail|cat|sed|head)[^\n]*"\$log"')
+        self.assertNotRegex(SCRIPT, r'\b(?:tail|cat|sed|head|less|more)\s[^\n|]*"\$log"')
 
     def test_the_script_stops_before_the_job_so_the_log_is_sealed(self):
         minutes = int(re.search(r'timeout-minutes: (\d+)', FLOW)[1])
