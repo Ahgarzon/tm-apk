@@ -2,18 +2,18 @@
   "source_commit": "fb8bf5d84c3f9dde0057ef5cbaba7ddd3a77301d",
   "phones": {
     "macos-15": [
-      "iphone",
-      "ipad"
-    ],
-    "xcode-27": [
       "ipad",
       "iphone"
+    ],
+    "xcode-27": [
+      "iphone",
+      "ipad"
     ]
   },
   "screens": [],
   "questions": {
-    "macos-15": 4,
-    "xcode-27": 0
+    "macos-15": 0,
+    "xcode-27": 4
   },
   "wait": 25,
   "finish": false
