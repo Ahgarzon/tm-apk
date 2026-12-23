@@ -32,9 +32,11 @@ SPEAKING = re.compile('está hablando|is speaking|parle')
 BACK = ('Volver', 'Back', 'Retour')
 OLDER = ('Ver lo que hablamos antes', 'See our earlier conversation', 'Voir notre conversation précédente')
 ROUTE = ('Tu ruta en TourMaps', 'Your TourMaps route', 'Ton parcours TourMaps')  # the walk that he draws
+ENOUGH = 3  # answers to four calls by his name
 PHONE_VOICE = re.compile('TTS dispatch|Synthesis request|NetworkSynthesizer')  # how Google's voices tell that they speak
 PLAYER = re.compile(r'NuPlayerDriver.*(?:created, clientPid\((\d+)|, \(1, 0, 0\), loop)')  # and Android, that an app plays a file
 LISTENING = ('Escuchando', 'Listening', 'Écoute')
+BUTTONS = re.compile(r'com\.android\.systemui:id/(back|home|home_button|recent_apps)$')  # the ones of the phone itself
 PROBLEM = re.compile(  # the texts of the app for a question without an answer
     'no está disponible|Se perdió la conexión|tardó más de lo normal|Hay muchas consultas|límite de consultas|cupo '
     'semanal|no quedó confirmada|no llegó completo|llegó incompleta|is not available|connection to .* dropped|took '
@@ -140,7 +142,10 @@ def dress(phone, device, emulator):
                     'settings put secure location_mode 3', 'settings put secure location_providers_allowed +gps',
                     'cmd location set-location-enabled true', f"settings put system font_scale {device['letters']}",
                     'cmd uimode night '+('yes' if device['dark'] else 'no'), 'settings put system accelerometer_rotation 0',
-                    'settings put system user_rotation 0'):
+                    'settings put system user_rotation 0',
+                    # The emulator comes with gestures from Android 13 on, and many visitors never leave the three buttons.
+                    'cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.'
+                    + ('threebutton' if device['buttons'] else 'gestural')):
         phone.shell(command)
     threading.Thread(target=stand_still, args=(phone,), daemon=True).start()
     print(f'Matrix: phone calm after {wait_until_calm(phone.adb, phone.env)} s.', flush=True)
@@ -162,7 +167,8 @@ class Visit:
     def __init__(self, phone, name, device, plan, *asides):
         self.phone, self.device, self.plan, self.sound = phone, device, plan, None
         self.guide, self.questions_before = plan['guide'], 0
-        self.result = {'name': name, 'device': device, 'checks': {}, 'notes': [], 'asides': [*asides], 'pictures': []}
+        self.result = {'name': name, 'device': device, 'checks': {}, 'notes': [], 'asides': [*asides], 'pictures': [],
+                       'buttons': {}, 'calls': {}}
 
     def told(self, check, good, detail=''):
         """good: True, False, or None when it could not be checked."""
@@ -190,9 +196,18 @@ class Visit:
             (OUT / (file+'.png')).write_bytes(image)
             self.result['pictures'].append(file+'.png')
         (b.LOG / (file+'.txt')).write_text('\n'.join(map(str, nodes)), encoding='utf-8')
-        # Whatever the screen was, it must not call him by the old name.
+        # Whatever the screen was, it must not call him by the old name nor hide the buttons of the phone.
         for label in other_name(nodes, self.guide):
             self.result['notes'].append(f'«{label[:160]}» en {name}')
+        boxes = {node.box for node in nodes if BUTTONS.match(node.id)}
+        for _ in range(2 if boxes else 0):  # the first time the bar may be changing its colour
+            screen = self.phone.ask('exec-out', 'screencap')
+            seen = [contrast(screen, box) for box in boxes]
+            if None not in seen:
+                self.result['buttons'][file] = max(min(seen), self.result['buttons'].get(file, 0))
+            if self.result['buttons'].get(file, 0) >= 3:
+                break
+            time.sleep(1)
 
     def launch(self):
         said = self.phone.shell(f'am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {ACTIVITY}',
@@ -303,6 +318,21 @@ def black(raw):
     return dots.count(bytes(3))/len(dots) if dots else 1
 
 
+def contrast(raw, box):
+    """How much the lightest and the darkest dot of a piece of that picture differ, as WCAG counts it: from 1, all the
+    same, to 21. What has to be seen on a screen needs 3. Nothing if the piece is not in the picture."""
+    width, height = (int.from_bytes(raw[at:at+4], 'little') for at in (0, 4))
+    left, top, right, bottom = box
+    if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+        return None
+    begin = len(raw)-4*width*height
+    dots = {raw[at:at+3] for row in range(top, bottom)
+            for at in range(begin+4*(row*width+left), begin+4*(row*width+right), 4)}
+    parts = [[part/3294.6 if part <= 10 else ((part/255+.055)/1.055)**2.4 for part in dot] for dot in dots]
+    light = [.2126*red+.7152*green+.0722*blue for red, green, blue in parts]
+    return round((max(light)+.05)/(min(light)+.05), 1)
+
+
 def answer(nodes, before, question):
     """What he says in the chat, or beside the walk that he draws. Nothing while he still thinks."""
     ready = any(node.label in ROUTE or node.enabled and node.label.split('\n')[0] in SEND for node in nodes)
@@ -398,43 +428,62 @@ def listens(visit):
     return bool(visit.phone.until(ready, 45))
 
 
-def answers_to_his_name(visit, check):
-    """«Boro», said out loud by up to four synthetic voices. No question goes to the public assistant."""
-    # The app only promises it in Spanish, because that is the language of the ear that Android has.
-    missed, took = False if visit.device['language'].startswith('es') else None, []
-    for number, voice in enumerate(VOICES, 1):
+def on_the_map(visit):
+    visit.back_to_map()
+    if not listens(visit):
+        raise RuntimeError('He never got to listen')
+
+
+def in_the_cities(visit):
+    visit.back_to_map()
+    cities = visit.phone.until(lambda nodes: next((node for node in nodes if node.label.startswith('Ciudades')), None), 10)
+    if not cities:
+        raise RuntimeError('The cities are not in the bar')
+    visit.phone.tap(cities)
+    time.sleep(8)
+    if 'ciudades' not in ' '.join(visit.result['pictures']):
+        visit.picture('ciudades')
+
+
+def answers_to_his_name(visit, check, go):
+    """«Boro», said out loud once by each synthetic voice, always from the same screen. No question goes to the public
+    assistant."""
+    clock, took, heard = visit.phone.shell("date '+%m-%d %H:%M:%S.000'"), [], 0
+    for voice in VOICES:
+        go(visit)
         took.append(visit.sound.say(voice) or 'nada')
         if visit.phone.until(visit.chat, 12):
-            visit.picture(check)
-            return visit.told(check, True, f'a la {number}.ª vez')
-    print('Matrix: seconds that the phone took to hear each voice: '+', '.join(took), flush=True)
-    # A busy emulator puts silence into the middle of what it hears, from Android 12 on, and the newest ones fail.
-    broken = len(re.findall('pcm_readi? ', visit.phone.shell('logcat -d -b main -t 3000')))
-    if broken > 20 or not any(re.match(r'\d', word) for word in took):
-        return visit.told(check, None, 'el micrófono de este emulador corta la voz')
-    return visit.told(check, missed, 'no respondió')
+            heard += 1
+            if heard == 1:
+                visit.picture(check)
+    print(f'Matrix: he answered {heard} of {len(took)} times; seconds that the phone took to hear each voice: '
+          + ', '.join(took), flush=True)
+    # The microphone of the newest emulators gives an error instead of sound. The late readings of a busy one are not an
+    # excuse: they are also there when he does hear.
+    errors = visit.phone.shell(f"logcat -d -b main -T '{clock}'", timeout=120).count('pcm_readi failed')
+    if not heard and (errors > 20 or not any(re.match(r'\d', word) for word in took)):
+        return visit.told(check, None, 'el micrófono de este emulador no funciona')
+    visit.result['calls'][check] = [heard, len(took)]
+    # The app only promises it in Spanish, because that is the language of the ear that Android has.
+    missed = False if visit.device['language'].startswith('es') else None
+    return visit.told(check, heard >= ENOUGH or missed, f'{heard} de {len(took)} veces')
 
 
 def call_by_name(visit):
     """On the map and on another screen."""
+    places = {'oye-boro': on_the_map, 'en-otra-pantalla': in_the_cities}
     if not visit.sound or not visit.device['accept'] or visit.guide != 'Boro':
-        for check in ('oye-boro', 'en-otra-pantalla'):
+        for check in places:
             visit.told(check, None, 'sin micrófono en esta prueba')
         return
-    with visit.step('oye-boro'):
-        visit.back_to_map()
-        if not listens(visit):
-            raise RuntimeError('He never got to listen')
-        answers_to_his_name(visit, 'oye-boro')
-    with visit.step('en-otra-pantalla'):
-        visit.back_to_map()
-        cities = visit.phone.until(lambda nodes: next((node for node in nodes if node.label.startswith('Ciudades')), None), 10)
-        if not cities:
-            raise RuntimeError('The cities are not in the bar')
-        visit.phone.tap(cities)
-        time.sleep(8)
-        visit.picture('ciudades')
-        answers_to_his_name(visit, 'en-otra-pantalla')
+    for check, go in places.items():
+        with visit.step(check):
+            answers_to_his_name(visit, check, go)
+    checks = visit.result['checks']
+    if any(checks[place]['good'] for place in places):  # that phone does hear, so a miss is a miss
+        for place in places:
+            if checks[place]['good'] is None:
+                visit.told(place, False, checks[place]['detail']+', pero en la otra pantalla sí oyó')
 
 
 def turn(visit, sideways):
@@ -580,7 +629,7 @@ def update(visit, before, apk):
         phone.ask('uninstall', PACKAGE, timeout=120)
         install(visit, before, 'install-public')
         visit.launch()
-        reach_map(phone, visit.plan.get('guide_before', 'Jarvis'))
+        reach_map(phone, visit.plan['guide_before'])
         time.sleep(5)
         visit.result['memory_public'] = visit.memory()
         phone.ask('shell', 'input', 'keyevent', 'KEYCODE_HOME')
@@ -622,6 +671,16 @@ def update(visit, before, apk):
 
 
 # ---- The log ----
+
+def buttons_in_sight(visit):
+    """Back, Home and Recents, in every picture of the visit."""
+    if not visit.device['buttons']:
+        return visit.told('botones', None, 'se maneja con gestos')
+    seen = visit.result['buttons']
+    lost = [name for name in seen if seen[name] < 3]
+    return visit.told('botones', bool(seen) and not lost, 'no aparecieron' if not seen else '' if not lost else
+                      f'no se distinguen en {len(lost)} de {len(seen)} capturas, desde {lost[0]} ({seen[lost[0]]} a 1)')
+
 
 def health(visit):
     """Crashes, freezes and errors of the app in the whole visit, as fixed words."""
@@ -699,6 +758,7 @@ def whole_visit(name, device, plan, env, apks, *asides):
         with contextlib.suppress(RuntimeError, subprocess.TimeoutExpired):
             health(visit)
         visit.told('un-solo-nombre', not visit.result['notes'], '; '.join(sorted(set(visit.result['notes'])))[:400])
+        buttons_in_sight(visit)
         (OUT / 'result.json').write_text(json.dumps(visit.result, ensure_ascii=False, indent=1), encoding='utf-8')
         phone.close()
         if visit.sound:

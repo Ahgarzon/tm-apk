@@ -23,24 +23,30 @@ OWNER_ID = '114458437'
 REQUEST = Path(__file__).with_name('requests') / 'android-matrix.json'
 
 
-def phone(api, width, height, density, question, memory=4096, letters=1.0, dark=False, accept=True, language='es-CO'):
-    """width and height are the ones the app sees (dp). accept: what is answered to every permission."""
+def phone(api, width, height, density, question, memory=4096, letters=1.0, dark=False, accept=True, language='es-CO',
+          buttons=True):
+    """width and height are the ones the app sees (dp). accept: what is answered to every permission.
+    buttons: it has Back, Home and Recents at the bottom, or gestures."""
     return dict(api=api, width=width, height=height, density=density, memory=memory, letters=letters, dark=dark,
-                accept=accept, language=language, question=question)
+                accept=accept, language=language, buttons=buttons, question=question)
 
 
-# One question each, without accents because a cable types them.
+# One question each, without accents because a cable types them. The emulator draws with the processor: with much more
+# than a million dots it has no time left for the microphone, so the phones that have to hear his name have fewer. The
+# ones of 15 and 16 only give an error, so the visitor who refuses the microphone and speaks French has one of them.
 DEVICES = {
     'android-7-pequeno': phone(24, 320, 568, 320, 'Cuentame de la Torre del Reloj', memory=2048, accept=False),
     'android-8-2gb': phone(26, 360, 640, 320, 'Donde venden empanadas de pipian', memory=2048),
     'android-9-ingles': phone(28, 360, 720, 320, 'What can I visit near here', language='en-US'),
     'android-11-pequeno-letra-grande': phone(30, 320, 640, 320, 'Que museos hay en el centro', letters=1.3),
-    'android-12-tableta': phone(31, 800, 1280, 240, 'Como llego al Puente del Humilladero'),
-    'android-13-oscuro': phone(33, 360, 800, 480, 'Recomiendame un cafe tranquilo', dark=True),
-    'android-14-grande-frances': phone(34, 448, 998, 320, 'Que visiter dans le centre', accept=False, language='fr-FR'),
-    'android-15-letra-muy-grande': phone(35, 411, 914, 420, 'Quien fue Francisco Jose de Caldas', letters=1.5, dark=True),
-    'android-16-normal': phone(36, 412, 915, 420, 'Marcame una ruta cerca de mi'),
+    'android-12-tableta': phone(31, 800, 1280, 160, 'Como llego al Puente del Humilladero'),
+    'android-13-oscuro': phone(33, 360, 800, 320, 'Recomiendame un cafe tranquilo', dark=True, buttons=False),
+    'android-14-grande': phone(34, 448, 998, 240, 'Quien fue Francisco Jose de Caldas'),
+    'android-15-frances-letra-muy-grande': phone(35, 411, 914, 420, 'Que visiter dans le centre', letters=1.5, dark=True,
+                                                 accept=False, language='fr-FR'),
+    'android-16-normal': phone(36, 412, 915, 420, 'Marcame una ruta cerca de mi', buttons=False),
 }
+LAST_WITH_JARVIS = 95  # the versions after it have Boro
 
 
 # ---- The request ----
@@ -54,7 +60,7 @@ def check_request(environ, asked):
         raise ValueError('Unknown field in the request')
     text = {name: str(asked.get(name) or '').strip() for name in ('source_commit', 'apk_run', 'published_candidate',
                                                                   'published_public', 'devices')}
-    guide, number = asked.get('guide') or 'Boro', str(asked.get('update_from') or '95')
+    guide, number = asked.get('guide') or 'Boro', str(asked.get('update_from') or '98')
     if guide not in ('Boro', 'Jarvis') or not re.fullmatch(r'[1-9]\d{1,4}', number):
         raise ValueError('Unknown guide or number')
     ways = [bool(text['source_commit']), bool(text['apk_run']), bool(text['published_candidate'])]
@@ -67,8 +73,12 @@ def check_request(environ, asked):
     names = [name for name in re.split(r'[\s,]+', text['devices']) if name] or list(DEVICES)
     if set(names) - set(DEVICES):
         raise ValueError('Unknown phone; there are: '+', '.join(DEVICES))
-    return {'guide': guide, 'question': asked.get('question') not in (False, 'false'), 'devices': names,
-            'update_from': int(number), **{name: text[name] for name in text if name != 'devices'}}
+    former = re.search(r'\d+$', text['published_public'] or number)  # every public tag ends with its number
+    if not former:
+        raise ValueError('The tag of the earlier public APK has to end with its number')
+    return {'guide': guide, 'guide_before': 'Jarvis' if int(former[0]) <= LAST_WITH_JARVIS else 'Boro',
+            'question': asked.get('question') not in (False, 'false'), 'devices': names, 'update_from': int(number),
+            **{name: text[name] for name in text if name != 'devices'}}
 
 
 def published(tag, token):
@@ -172,15 +182,17 @@ def build():
 
 COLUMNS = {
     'instala': 'Instala', 'abre': 'Abre', 'respeta-un-no': 'Respeta un no', 'en-el-mapa': 'En el mapa',
-    'controles-libres': 'Controles libres', 'escucha-al-instalar': 'Escucha al instalar', 'abre-el-chat': 'Abre el chat',
+    'controles-libres': 'Controles libres', 'botones': 'Botones del teléfono a la vista',
+    'escucha-al-instalar': 'Escucha al instalar', 'abre-el-chat': 'Abre el chat',
     'responde': 'Responde', 'habla': 'Habla',
     'gira': 'Gira', 'sale-y-vuelve': 'Sale y vuelve', 'cierra-el-chat': 'Cierra', 'oye-boro': 'Oye «Boro»',
     'en-otra-pantalla': 'También en Ciudades', 'actualiza': 'Actualiza', 'recuerda': 'Recuerda',
     'un-solo-nombre': 'Un solo nombre', 'sin-cierres': 'Sin cierres', 'sin-bloqueos': 'Sin bloqueos',
     'sin-errores': 'Sin errores',
 }
-# What may be left without checking where the emulator has no sound, no question was wanted or no microphone was given.
-OPTIONAL = {'escucha-al-instalar', 'responde', 'habla', 'oye-boro', 'en-otra-pantalla', 'recuerda'}
+# What may be left without checking where the emulator has no sound, no question was wanted, no microphone was given or
+# the phone has gestures.
+OPTIONAL = {'botones', 'escucha-al-instalar', 'responde', 'habla', 'oye-boro', 'en-otra-pantalla', 'recuerda'}
 
 
 def verdict(result):
@@ -188,6 +200,15 @@ def verdict(result):
     checks = result.get('checks', {})
     return [name for name in COLUMNS if (checks.get(name) or {}).get('good') is not True
             and not (name in OPTIONAL and name in checks and checks[name]['good'] is None)]
+
+
+def heard(made, results, check):
+    """How he answered to his name there. A phone where nobody could check it is not one that heard."""
+    rows = [results.get(name, {}) for name in made['devices']]
+    good = [row.get('checks', {}).get(check, {}).get('good') for row in rows]
+    calls = [row['calls'][check] for row in rows if check in row.get('calls', {})]
+    return (f'{sum(call[0] for call in calls)} de {sum(call[1] for call in calls)} veces, y bien en {good.count(True)} de '
+            f'{len(good)} teléfonos ({good.count(False)} mal, {good.count(None)} sin comprobar)')
 
 
 def table_text(made, results):
@@ -211,7 +232,9 @@ def table_text(made, results):
         notes.append(f"- **{name}** ({result.get('renderer', 'sin datos')}, mapa de Google {result.get('maps_key', '–')}). "
                      + '. '.join(told + result.get('asides', []))
                      + (f"\n  - «{made_one_line(result['answer'])}»" if result.get('answer') else ''))
-    lines += ['', f'**{bad} teléfonos con algo por revisar.**' if bad else '**Todos los teléfonos pasaron.**', '', *notes, '',
+    lines += ['', f'**{bad} teléfonos con algo por revisar.**' if bad else '**Todos los teléfonos pasaron.**', '',
+              f"Al decir «Boro» en voz alta respondió en el mapa {heard(made, results, 'oye-boro')}; en Ciudades "
+              f"{heard(made, results, 'en-otra-pantalla')}.", '', *notes, '',
               'Las capturas están en los archivos de esta ejecución durante 3 días.']
     return '\n'.join(lines), bad
 

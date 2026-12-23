@@ -25,7 +25,7 @@ on:
       update_from:
         description: Number of the public version that has to be updated
         required: true
-        default: '95'
+        default: '98'
         type: string
       apk_run:
         description: Use the APKs of an earlier run (up to 3 days old) instead of compiling
