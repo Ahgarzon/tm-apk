@@ -33,7 +33,7 @@ BACK = ('Volver', 'Back', 'Retour')
 OLDER = ('Ver lo que hablamos antes', 'See our earlier conversation', 'Voir notre conversation précédente')
 ROUTE = ('Tu ruta en TourMaps', 'Your TourMaps route', 'Ton parcours TourMaps')  # the walk that he draws
 PHONE_VOICE = re.compile('TTS dispatch|Synthesis request|NetworkSynthesizer')  # how Google's voices tell that they speak
-PLAYER = re.compile(r'NuPlayerDriver.*(?:created, clientPid|, \(1, 0, 0\), loop)')  # and Android, that an app plays a file
+PLAYER = re.compile(r'NuPlayerDriver.*(?:created, clientPid\((\d+)|, \(1, 0, 0\), loop)')  # and Android, that an app plays a file
 LISTENING = ('Escuchando', 'Listening', 'Écoute')
 PROBLEM = re.compile(  # the texts of the app for a question without an answer
     'no está disponible|Se perdió la conexión|tardó más de lo normal|Hay muchas consultas|límite de consultas|cupo '
@@ -317,8 +317,11 @@ def whose_voice(visit, heard, log, seen):
         return None, 'sin medir el sonido'
     # While he looks for the answer he says so with a recording of his own: that is not yet the answer.
     since = datetime.strptime('2000-'+seen, '%Y-%m-%d %H:%M:%S.%f') - timedelta(seconds=4)
-    whose = ('la voz del teléfono' if PHONE_VOICE.search(log) else 'su propia voz'
-             if any(PLAYER.search(line) and line[:14] >= f'{since:%m-%d %H:%M:%S}' for line in log.splitlines()) else None)
+    played = [PLAYER.search(line) for line in log.splitlines() if line[:14] >= f'{since:%m-%d %H:%M:%S}']
+    own = any(sound and sound[1] in (None, visit.pid()) for sound in played)  # Android also makes its noises
+    other = PHONE_VOICE.search(log)  # it goes on when the server does not have the next piece of his in time
+    whose = {(True, True): 'su propia voz y también la del teléfono', (True, False): 'su propia voz',
+             (False, True): 'la voz del teléfono'}.get((own, bool(other)))
     if whose and heard <= 1 and log.count('pcm_writei failed') > 5:
         return None, f'el altavoz de este emulador falla; hablaba con {whose}'
     return bool(whose) and heard > 1, f'{heard} s, con {whose}' if whose else 'no leyó la respuesta'
