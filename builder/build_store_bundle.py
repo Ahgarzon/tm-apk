@@ -45,6 +45,7 @@ def existing(source, releases):
             if (data.get('source_commit')==source and data.get('format')=='aab'
                     and data.get('signing',{}).get('certificate_sha256')==CHANNELS['original']['cert']
                     and data.get('qa',{}).get('native_runtime_smoke') is True
+                    and data['qa'].get('guide','Jarvis')==b.guide()
                     and any(x['name']==data.get('artifact',{}).get('filename')
                             and x['size']==data['artifact']['bytes'] for x in release['assets'])):
                 return release['tag_name']

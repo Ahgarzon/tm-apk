@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -65,6 +64,7 @@ def create(device, env):
 def start_sound(env):
     """Two pretend cables: what the visitor says goes into the phone and what the phone says can be measured."""
     try:
+        b.run('sound-packages', ['sudo', '-n', 'apt-get', 'update'], timeout=180)
         b.run('sound-packages', ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends',
                                  'pulseaudio', 'pulseaudio-utils'], timeout=180)
         b.run('sound-server', ['pulseaudio', '--start', '--exit-idle-time=-1'], env=env, timeout=30)
@@ -139,6 +139,7 @@ class Visit:
             yield
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             self.picture('fallo-'+check)
+            (b.LOG / f'screen-{check}.txt').write_text('\n'.join(map(str, self.phone.look())), encoding='utf-8')
             self.told(check, False, str(error) if isinstance(error, RuntimeError) else 'timeout')
         else:
             if check not in self.result['checks']:
@@ -334,9 +335,11 @@ def first_visit(visit, apk):
         visit.launch()
         time.sleep(4)
         visit.picture('primera-pantalla')
-        met = reach_map(phone, visit.guide, device['accept'])
+        met = reach_map(phone, visit.guide)
         visit.result['met'] = met
         visit.told('abre', 'privacy-accepted' in met, f"{sum(word.startswith('permission-') for word in met)} permisos")
+        visit.told('respeta-un-no', 'permission-asked-too-much' not in met, '' if 'permission-asked-too-much' not in met
+                   else f"insistió {met.count('permission-refused')} veces")
     width, height = [round(device[side]*device['density']/160) for side in ('width', 'height')]
     with visit.step('en-el-mapa'):
         time.sleep(5)
@@ -474,8 +477,10 @@ def update(visit, before, apk):
 def health(visit):
     """Crashes, freezes and errors of the app in the whole visit, as fixed words."""
     phone = visit.phone
-    log = phone.ask('logcat', '-d', '-b', 'main,system,crash', timeout=120).decode('utf-8', 'replace')
+    log = phone.ask('logcat', '-d', '-b', 'main', '-b', 'system', '-b', 'crash', timeout=120).decode('utf-8', 'replace')
     (b.LOG / 'phone.log').write_text(log, encoding='utf-8')
+    if PACKAGE not in log:
+        raise RuntimeError('The log of this phone cannot be read')
     target = target_crash_output(phone.ask('logcat', '-d', '-b', 'crash').decode('utf-8', 'replace'))
     freezes = len(re.findall(r'ANR in '+re.escape(PACKAGE), log))
     visit.told('sin-cierres', not target, ', '.join(crash_labels(target)) if target else '')
@@ -521,7 +526,6 @@ def get_apks(plan):
 def main():
     name, plan = os.environ['DEVICE'], json.loads(os.environ['PLAN'])
     device = DEVICES[name]
-    shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir()
     apks = get_apks(plan)
     env = {key: value for key, value in os.environ.items() if not key.startswith('TOURMAPS_')
@@ -531,7 +535,7 @@ def main():
     env = create(device, env)
     sound = start_sound(env)
     emulator, adb = turn_on(device, env, sound)
-    phone = Phone(adb, env, screen_reader(env, b.ROOT))
+    phone = Phone(adb, env, screen_reader(env, b.ROOT), device['accept'])
     visit = Visit(phone, name, device, plan, sound)
     try:
         dress(phone, device, emulator)
@@ -539,7 +543,7 @@ def main():
         first_visit(visit, apks['candidate'])
         update(visit, apks['public'], apks['candidate'])
     finally:
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(RuntimeError, subprocess.TimeoutExpired):
             health(visit)
         visit.told('un-solo-nombre', not visit.result['notes'], '; '.join(sorted(set(visit.result['notes'])))[:400])
         (OUT / 'result.json').write_text(json.dumps(visit.result, ensure_ascii=False, indent=1), encoding='utf-8')

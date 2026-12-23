@@ -184,6 +184,7 @@ class Node(namedtuple('Node', 'window kind package id text about hint tip enable
 ALLOW = ('permission_allow_foreground_only_button', 'permission_allow_button', 'permission_allow_one_time_button')
 REFUSE = ('permission_deny_button', 'permission_deny_and_dont_ask_again_button',
           'permission_no_upgrade_button', 'permission_no_upgrade_and_dont_ask_again_button')
+NEVER_AGAIN = ':id/do_not_ask_checkbox'  # up to Android 10 a visitor has to tick it, or he may be asked for ever
 FIRST_RUN = {'ACEPTAR Y CONTINUAR': 'privacy-accepted', 'ENTENDIDO': 'zone-notice-closed'}
 SYSTEM = {'android:id/aerr_wait': 'not-responding-dialog', 'android:id/aerr_close': 'crash-dialog'}
 
@@ -199,13 +200,16 @@ def asked(nodes, accept=True):
             return SYSTEM[node.id], node
         if node.package == 'com.google.android.gms' and node.id == ('android:id/button1' if accept else 'android:id/button2'):
             return 'google-location-'+('accepted' if accept else 'refused'), node
-    ours = [node for node in nodes if node.package == PACKAGE and node.enabled]
+    ours = [node for node in nodes if node.package == PACKAGE]
     for node in ours:
-        if node.label in FIRST_RUN:
+        if node.enabled and node.label in FIRST_RUN:
             return FIRST_RUN[node.label], node
     for node in ours:
-        if node.kind == 'CheckBox' and not node.checked:
+        if node.enabled and node.kind == 'CheckBox' and not node.checked:
             return 'privacy-read', node
+    for node in ours:
+        if node.label in FIRST_RUN:  # on a small screen the box that enables it is further down
+            return 'privacy-box-out-of-sight', node
     return None
 
 
@@ -246,8 +250,9 @@ class Phone:
     """The disposable emulator. What it shows and logs is read in memory and never printed."""
     READER = 'CLASSPATH=/data/local/tmp/look.jar:/system/framework/uiautomator.jar app_process /system/bin Look'
 
-    def __init__(self, adb, env, reader):
+    def __init__(self, adb, env, reader, accept=True):
         self.adb, self.env, self.eyes, self.lines = [str(x) for x in adb], env, None, None
+        self.accept = accept  # what is answered to every permission
         self.ask('push', str(reader), '/data/local/tmp/look.jar')
 
     def ask(self, *args, timeout=60):
@@ -296,12 +301,17 @@ class Phone:
         return []
 
     def until(self, test, seconds, pause=1.0):
-        """The first useful answer of a test about the screen, or the last useless one."""
+        """The first useful answer of a test about the screen, or nothing. A permission in front is answered first."""
         limit = time.monotonic()+seconds
         while True:
-            found = test(self.look())
-            if found or time.monotonic() >= limit:
+            nodes = self.look()
+            question = asked(nodes, self.accept)
+            if question and question[0].startswith(('permission-', 'google-location-')):
+                self.tap(question[1])
+            elif found := test(nodes):
                 return found
+            if time.monotonic() >= limit:
+                return None
             time.sleep(pause)
 
     def tap(self, node):
@@ -313,20 +323,31 @@ class Phone:
         return image if image.startswith(b'\x89PNG\r\n\x1a\n') and image.endswith(b'IEND\xaeB`\x82') else b''
 
 
-def reach_map(phone, guide, accept=True, fresh=True, limit=240, calm=10):
+def reach_map(phone, guide, fresh=True, limit=240, calm=10):
     """Answers what a visitor is asked until only the map and the guide are left. Returns fixed words for it all."""
-    met, begun = [], time.monotonic()
+    met, refused, begun = [], [], time.monotonic()
     quiet = begun
     away = 0
     while (now := time.monotonic()) < begun+limit:
         phone.stand_in_popayan()
         nodes = phone.look()
-        question = asked(nodes, accept)
+        question = asked(nodes, phone.accept)
         ours = any(node.package == PACKAGE for node in nodes)
         away = 0 if ours or question or not nodes else away+1
         if question:
-            met.append(question[0])
-            phone.tap(question[1])
+            word, node = question
+            met.append(word)
+            if word == 'permission-refused':
+                refused.append([found.text for found in nodes if found.id.endswith(':id/permission_message')])
+                never = next((found for found in nodes if found.id.endswith(NEVER_AGAIN) and not found.checked), None)
+                if refused.count(refused[-1]) > 2 and never:
+                    met.append('permission-asked-too-much')
+                    phone.tap(never)
+                    time.sleep(1)
+            if word == 'privacy-box-out-of-sight':
+                phone.ask('shell', 'input', 'swipe', *map(str, (node.x, node.box[1]-40, node.x, node.box[1]-290, 400)))
+            else:
+                phone.tap(node)
             quiet = now
         elif away >= 4:  # a page of the settings or the browser in front of the app
             met.append('another-app-closed')

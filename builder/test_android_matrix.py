@@ -42,15 +42,13 @@ class FakePhone:
 
     def __init__(self, *screens, touched=None):
         self.screens, self.after, self.touched, self.now = list(screens), touched, [], 0
+        self.accept = True
 
     def look(self):
         self.now += 1
         return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
 
-    def until(self, test, seconds, pause=1.0):
-        for _ in range(int(seconds)):
-            if found := test(self.look()):
-                return found
+    until = native_qa.Phone.until
 
     def tap(self, node):
         self.touched.append(node.label or node.kind)
@@ -150,6 +148,7 @@ class Screens(unittest.TestCase):
         self.assertIsNone(native_qa.asked([google], False))
         self.assertEqual(native_qa.asked(PRIVACY)[0], 'privacy-read')
         self.assertEqual(native_qa.asked(ACCEPTED)[0], 'privacy-accepted')
+        self.assertEqual(native_qa.asked(PRIVACY[1:])[0], 'privacy-box-out-of-sight')
         self.assertIsNone(native_qa.asked(MAP))
 
     def test_the_map_and_the_chat_are_told_apart(self):
@@ -171,6 +170,24 @@ class Screens(unittest.TestCase):
             self.assertEqual(native_qa.reach_map(phone, 'Boro'),
                              ['permission-accepted', 'privacy-read', 'privacy-accepted'])
 
+    def test_a_small_screen_scrolls_to_the_box_of_the_privacy_notice(self):
+        with FakePhone(PRIVACY[1:], PRIVACY, ACCEPTED, MAP) as phone:
+            self.assertEqual(native_qa.reach_map(phone, 'Boro'),
+                             ['privacy-box-out-of-sight', 'privacy-read', 'privacy-accepted'])
+            self.assertEqual(phone.touched, ['400', 'CheckBox', 'ACEPTAR Y CONTINUAR'])
+
+    def test_an_app_that_never_takes_a_no_is_told_and_silenced(self):
+        refuse = dialog('permission_deny_button')
+        ask = [node(text='Location?', id='com.android.packageinstaller:id/permission_message'), refuse]
+        again = [*ask, node(id='com.android.packageinstaller:id/do_not_ask_checkbox', kind='CheckBox')]
+        other = [node(text='Microphone?', id='com.android.packageinstaller:id/permission_message'), refuse]
+        with FakePhone(ask, other, again, MAP) as phone:
+            phone.accept = False
+            self.assertEqual(native_qa.reach_map(phone, 'Boro', fresh=False), ['permission-refused']*3)
+        with FakePhone(ask, again, again, again, MAP) as phone:
+            phone.accept = False
+            self.assertEqual(native_qa.reach_map(phone, 'Boro', fresh=False).count('permission-asked-too-much'), 2)
+
     def test_a_map_without_the_guide_is_never_good(self):
         for screen in ([node('Taxi')], [], [node('Jarvis · Escuchando')]):
             with FakePhone(screen) as phone, self.assertRaisesRegex(RuntimeError, 'not on the map'):
@@ -189,6 +206,10 @@ class Screens(unittest.TestCase):
             native_qa.meet_guide(phone, 'Boro')
         with FakePhone(MAP) as phone, self.assertRaisesRegex(RuntimeError, 'did not open'):
             native_qa.meet_guide(phone, 'Boro')
+        with FakePhone(MAP, touched=[*CHAT, dialog('permission_allow_foreground_only_button')]) as phone:
+            with self.assertRaisesRegex(RuntimeError, 'did not open'):  # it stays behind the question for ever
+                native_qa.meet_guide(phone, 'Boro')
+            self.assertGreater(phone.touched.count('permission_allow_foreground_only_button'), 10)
         for before, after in ((MAP, [*CHAT, node('Soy Jarvis')]), ([*MAP, node('Llama a Jarvis')], CHAT)):
             with FakePhone(before, touched=after) as phone, self.assertRaisesRegex(RuntimeError, 'still calls'):
                 native_qa.meet_guide(phone, 'Boro')

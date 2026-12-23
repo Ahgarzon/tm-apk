@@ -170,7 +170,7 @@ def build():
 
 # ---- The table ----
 
-COLUMNS = {'instala': 'Instala', 'abre': 'Abre', 'en-el-mapa': 'En el mapa', 'controles-libres': 'Controles libres',
+COLUMNS = {'instala': 'Instala', 'abre': 'Abre', 'respeta-un-no': 'Respeta un no', 'en-el-mapa': 'En el mapa', 'controles-libres': 'Controles libres',
            'abre-el-chat': 'Abre el chat', 'responde': 'Responde', 'habla': 'Habla', 'oye-boro': 'Oye «Boro»',
            'gira': 'Gira', 'sale-y-vuelve': 'Sale y vuelve', 'cierra-el-chat': 'Cierra', 'actualiza': 'Actualiza',
            'recuerda': 'Recuerda', 'un-solo-nombre': 'Un solo nombre', 'sin-cierres': 'Sin cierres',
@@ -233,7 +233,8 @@ def table():
 def read(run, folder, key):
     """Pictures, results and private logs of a run, on this computer."""
     folder = Path(folder)
-    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        raise ValueError('Choose a folder that does not exist yet')
     subprocess.run(['gh', 'run', 'download', run, '--repo', 'Ahgarzon/tm-apk', '--pattern', 'android-*', '--dir', str(folder)],
                    check=True)
     for sealed in folder.rglob('private-log.cms'):
