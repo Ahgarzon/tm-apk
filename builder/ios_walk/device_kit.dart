@@ -86,7 +86,7 @@ class PretendService extends HttpOverrides {
       json = switch (path.split('/').last) {
         'status' => {'state': 'available'},
         'lugares' || 'catalog' when request.uri.queryParameters.isEmpty => [
-          if (guide) {..._place(99, 'Casa Mosquera', 'Museos', 2.4418, -76.6063), 'ActivarAudio': true, 'audioUrl': 'guide.mp3'},
+          if (guide) {..._place(99, 'Casa Mosquera', 'Museos', 2.4418, -76.6063), 'activar_audio': true, 'audioUrl': 'guide.mp3'},
           ...places,
         ],
         'zonas-seguridad' || 'municipios' => <Object>[],
@@ -179,7 +179,7 @@ class PretendService extends HttpOverrides {
   static Map<String, Object> _place(int id, String name, String kind, double lat, double lon) => {
         'idLugar': id, 'nombre': name, 'categoria': kind, 'Ciudad': 'Popayán',
         'latitud': lat, 'longitud': lon, 'Descripcion': 'Un lugar de la prueba.',
-        'ActivarAudio': false,
+        'activar_audio': false,
       };
 
   // ---- A voice ----
@@ -247,10 +247,10 @@ class Outside {
   late final String _told = _there ? File('${folder.path}/outside').readAsStringSync() : '';
 
   /// This Mac needs a minute or more for a picture.
-  late final bool slow = _told == 'slow';
+  late final bool slow = _told.contains('slow');
 
   /// This time only the guide of a place, with an ear that opens.
-  late final bool guide = _told == 'guide';
+  late final bool guide = _told.contains('guide');
 
   /// Whether it did it.
   Future<bool> ask(String what, [String name = '']) async {

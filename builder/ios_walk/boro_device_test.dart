@@ -41,7 +41,11 @@ Future<void> main() async {
     walk.service.guide = walk.outside.guide;
     runApp(const MyApp());
     final tour = _Tour(walk, store);
-    await (walk.outside.guide ? walk.step('guide', tour.guide) : tour.run());
+    try {
+      await (walk.outside.guide ? walk.step('guide', tour.guide) : tour.run());
+    } catch (error, stack) {
+      Walk.failed(error, stack, 'the walk itself');
+    }
     await walk.finish();
   }, (error, stack) => Walk.failed(error, stack, 'zone'),
       zoneSpecification: ZoneSpecification(print: (self, parent, zone, line) {
@@ -126,7 +130,8 @@ class _Tour {
       if (event['type'] == 'ready') turns++;
     });
     bool sounds() => walk.seen(find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Pausar audio guía'));
-    await walk.until('the guide of the place sounds', sounds, seconds: 90);
+    await walk.until('the guide of the place arrives', () => service.asked.containsKey('fotos/guide.mp3 200'), seconds: 90);
+    await walk.until('the guide of the place sounds', sounds, seconds: 30);
     await walk.until('he waits for his name', () => TourmapsWakeStatus.state.value == TourmapsWakeState.listening, seconds: 30);
     await walk.picture('guide');
     int now() => DateTime.now().millisecondsSinceEpoch;

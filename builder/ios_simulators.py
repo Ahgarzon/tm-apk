@@ -72,12 +72,10 @@ MACS = {
 }
 # Free when the others are all taken, but slow: its iPad is the one with fewer points. Its graphics
 # memory loses blocks of 32 rows of a picture until the app opens it again (seen on 2 of 3 phones, never
-# on an Apple chip): what it says about the app is good, how Boro is drawn is judged on the others. Its
-# sound arrives in pieces, and with the microphone open it stops answering and closes the whole app.
+# on an Apple chip): what it says about the app is good, how Boro is drawn is judged on the others.
+MACS['macos-26-intel'] = ('26.6', {**MACS['macos-26'][1], 'tablet': ('iPad mini (A17 Pro)', '26.5')})
 LISTENER = 'listener'
 GUIDE = 'guide'
-MACS['macos-26-intel'] = ('26.6', {**{k: v for k, v in MACS['macos-26'][1].items() if k not in (LISTENER, GUIDE)},
-                                   'tablet': ('iPad mini (A17 Pro)', '26.5')})
 STORE = 'store-checks'
 HEARING = 'hearing'
 CALLS = {  # the language that the app asks for, and how a visitor calls him
@@ -539,7 +537,7 @@ def guide(phone):
          BUILDER / 'ios_listener/ear.c', '-o', folder / 'ear.o')
     must('The ear did not compile', 'ear', 'xcrun', '--sdk', 'iphonesimulator', 'swiftc', *target, '-parse-as-library', '-module-name',
          'Ear', '-emit-library', BUILDER / 'ios_listener/ear.swift', folder / 'ear.o', '-o', library)
-    (phone.folder / 'outside').write_text(GUIDE)
+    (phone.folder / 'outside').write_text('guide slow' if SLOW else 'guide')
     os.environ['SIMCTL_CHILD_DYLD_INSERT_LIBRARIES'] = str(library)
     try:
         return phone.walk()
