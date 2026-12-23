@@ -1,3 +1,5 @@
 {
-  "source_commit": "fd8a9f51151f2e38c7e03aea2d7652a6546925f3"
+  "source_commit": "655094ca48813f61c03be499a5c5cfb6f6525f25",
+  "macs": ["macos-15", "macos-26", "macos-26-intel"],
+  "phones": ["small", "tablet"]
 }

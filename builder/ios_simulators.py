@@ -1,25 +1,26 @@
 """The private TourMaps app on iPhone and iPad simulators, on free GitHub Macs.
 
-.github/workflows/ios-simulators.yml calls check, build, walk and seal. One Mac
-compiles one exact commit with the walk of builder/ios_walk, which goes through
-the whole app with a pretend assistant. Then each phone of PHONES does the walk
-on its own Mac while this program takes the pictures from outside.
+.github/workflows/ios-simulators.yml calls check, build, walk and seal. Each Mac
+of MACS compiles one exact commit with the walk of builder/ios_walk, which goes
+through the whole app with a pretend assistant, and does it on its own phones
+while this program takes the pictures from outside.
 
 The source is private and those logs are public: they show only fixed names and
-numbers. The app travels encrypted between the Macs; pictures, videos, reports
-and logs leave encrypted for ios_simulators_recipient.pem, for three days.
+numbers. Pictures, videos, reports and logs leave encrypted for
+ios_simulators_recipient.pem and are kept three days.
 
 To walk through another commit, write its full SHA in
 builder/requests/ios-simulators.json and push a claude/boro-publico-* branch or,
-once this workflow is in main, start it by hand with the SHA. On the PC with the
-private key (its file is named by IOS_SIMULATORS_KEY):
+once this workflow is in main, start it by hand with the SHA. GitHub drops a job
+that finds no free Mac in 15 minutes: gh run rerun RUN_ID --failed asks again.
+On the PC with the private key (its file is named by IOS_SIMULATORS_KEY):
     python builder/ios_simulators.py read RUN_ID [FOLDER]
 """
 import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import signal
@@ -35,27 +36,33 @@ REPOSITORY = 'Ahgarzon/tm-apk'
 SOURCE = 'git@github.com:Ahgarzon/tourmaps-mobile-ios.git'
 BUNDLE = 'com.tourmapsgo.app'
 API = 'https://tourmaps-api-62-171-153-218.sslip.io'
-FLUTTER_URL = ('https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/'
-               'flutter_macos_arm64_3.47.5-stable.zip')
-FLUTTER_SHA256 = 'd4dd908b5f8f65515831b6d68ae33307a813f2b68947dded7a1994ee5ea7cead'  # as build_ios_archive.sh
-
-# The app asks for iOS 15.6; the oldest simulator Apple still gives is iOS 16.
-PHONES = {
-    'oldest': ('macos-15', 'iPhone SE (3rd generation)', '16.4'),
-    'small': ('macos-15', 'iPhone SE (3rd generation)', '26.2'),
-    'large': ('macos-15', 'iPhone 17 Pro Max', '26.2'),
-    'tablet': ('macos-15', 'iPad Pro 13-inch (M5)', '26.2'),
-    'newest': ('xcode-27', 'iPhone 18 Pro Max', '27.2'),
+FLUTTER = {  # 3.47.5, the version of the store archive
+    'arm64': ('flutter_macos_arm64_3.47.5-stable.zip', 'd4dd908b5f8f65515831b6d68ae33307a813f2b68947dded7a1994ee5ea7cead'),
+    'x86_64': ('flutter_macos_3.47.5-stable.zip', 'a7893bb0feecd8bd066f4f7e850356f896a6fc3b862e6c506d21c76691a66b72'),
 }
-WALK_LIMIT = 25 * 60  # the job allows more, so a stuck walk still leaves its pictures
+FLUTTER_URL = 'https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/'
+
+# Free Macs, the Xcode each one uses and the phones that walk there: (model, iOS). The app
+# asks for iOS 15.6 and the oldest system that Apple still gives for a simulator is iOS 16.
+MACS = {
+    'macos-15': ('26.3', {
+        'small': ('iPhone SE (3rd generation)', '26.2'), 'tablet': ('iPad Pro 13-inch (M5)', '26.2'),
+        'large': ('iPhone 17 Pro Max', '26.2'), 'oldest': ('iPhone SE (3rd generation)', '16.4')}),
+    'macos-26': ('26.6', {  # the Mac and Xcode of the store archive
+        'small': ('iPhone SE (3rd generation)', '26.5'), 'tablet': ('iPad Pro 13-inch (M5)', '26.5'),
+        'large': ('iPhone 17 Pro Max', '26.5'), 'oldest': ('iPhone SE (3rd generation)', '16.4')}),
+    'xcode-27': ('27.2', {
+        'large': ('iPhone 18 Pro Max', '27.2'), 'tablet': ('iPad Pro 13-inch (M5)', '27.2')}),
+}
+MACS['macos-26-intel'] = MACS['macos-26']  # slower, but free when the others are all taken
+WALK_LIMIT = 20 * 60  # for each phone; the job allows more, so a stuck walk still leaves its pictures
 
 BUILDER = Path(__file__).resolve().parent
 WORK = Path(os.environ.get('RUNNER_TEMP') or tempfile.gettempdir()) / 'ios-simulators'
 APP = WORK / 'source'
 PRIVATE = WORK / 'private'
 SEALED = WORK / 'sealed'
-PACKED = WORK / 'packed/app.enc'
-OPENSSL = next((x for x in ('/opt/homebrew/opt/openssl@3/bin/openssl',) if Path(x).exists()), 'openssl')
+OPENSSL = next((x for x in ('/opt/homebrew/opt/openssl@3/bin/openssl', '/usr/local/opt/openssl@3/bin/openssl') if Path(x).exists()), 'openssl')
 LOCKS = ('pubspec.lock', 'ios/Podfile.lock', 'ios/Runner.xcworkspace/xcshareddata/swiftpm/Package.resolved')
 
 
@@ -102,35 +109,31 @@ def sha256(file):
         return hashlib.file_digest(opened, 'sha256').hexdigest()
 
 
-def secret():
-    """The password of the app between the Macs of this run. Nobody writes it down."""
-    return hmac.new(os.environ['TOURMAPS_SOURCE_SSH_KEY'].encode(),
-                    b'ios-simulators ' + os.environ['GITHUB_RUN_ID'].encode(), 'sha256').hexdigest()
-
-
-def crypt(direction, source, target):
-    subprocess.run([OPENSSL, 'enc', direction, '-aes-256-cbc', '-pbkdf2', '-pass', 'env:APP_PASS', '-in', str(source),
-                    '-out', str(target)], check=True, env={**os.environ, 'APP_PASS': secret()})
-
-
 # --- What was asked ----------------------------------------------------------
 
 def check():
-    """The commit and the phones, asked by hand or written in the pushed request."""
+    """The commit, the Macs and the phones, asked by hand or written in the pushed request."""
     if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
-        asked = {'source_commit': os.environ['REQUESTED_COMMIT'], 'phones': os.environ['REQUESTED_PHONES'].split()}
+        asked = {'source_commit': os.environ['REQUESTED_COMMIT'], 'macs': os.environ['REQUESTED_MACS'].split()}
     else:
         asked = json.loads((BUILDER / 'requests/ios-simulators.json').read_text(encoding='utf-8'))
-    commit, phones = asked['source_commit'], asked.get('phones') or list(PHONES)
+    commit, macs, phones = asked['source_commit'], asked.get('macs') or ['macos-26', 'xcode-27'], asked.get('phones') or []
     if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit):
         raise RuntimeError('source_commit must be the full SHA of a commit of the app')
-    if not set(phones) <= set(PHONES):
-        raise RuntimeError('phones must be names of builder/ios_simulators.py: ' + ' '.join(PHONES))
-    print('App commit:', commit, '| phones:', *phones)
-    output(commit=commit, phones=json.dumps([{'phone': name, 'mac': PHONES[name][0]} for name in phones]))
+    rows = []
+    for mac in macs:
+        if mac not in MACS:
+            raise RuntimeError('macs must be names of builder/ios_simulators.py: ' + ' '.join(MACS))
+        xcode, own = MACS[mac]
+        if chosen := [x for x in own if not phones or x in phones]:
+            rows.append({'mac': mac, 'xcode': xcode, 'phones': ' '.join(chosen)})
+    if not rows or not set(phones) <= {x for mac in macs for x in MACS[mac][1]}:
+        raise RuntimeError('phones must be names of builder/ios_simulators.py')
+    print('App commit:', commit, *(f'| {x["mac"]}: {x["phones"]}' for x in rows))
+    output(commit=commit, macs=json.dumps(rows))
 
 
-# --- One Mac compiles the app ------------------------------------------------
+# --- The Mac compiles the app -------------------------------------------------
 
 def build():
     os.umask(0o077)
@@ -154,11 +157,6 @@ def build():
          *defines, limit=45 * 60, **options)
     if locks != {name: sha256(APP / name) for name in LOCKS}:
         raise RuntimeError('Compiling changed a lock file of the app')
-    PACKED.parent.mkdir()
-    subprocess.run(['tar', '-czf', str(WORK / 'app.tar.gz'), '-C', str(APP / 'build/ios/iphonesimulator'), 'Runner.app'], check=True)
-    crypt('-e', WORK / 'app.tar.gz', PACKED)
-    print(f'app: {PACKED.stat().st_size / 1e6:.0f} MB')
-    output(sha256=sha256(PACKED))
 
 
 def source(commit):
@@ -180,10 +178,11 @@ def source(commit):
 
 def tools():
     """The Flutter and CocoaPods of the store archive."""
-    archive = WORK / 'flutter.zip'
-    with urllib.request.urlopen(FLUTTER_URL, timeout=180) as response, archive.open('wb') as file:
+    archive, chip = WORK / 'flutter.zip', platform.machine()
+    name, digest = FLUTTER[chip]
+    with urllib.request.urlopen(FLUTTER_URL + name, timeout=180) as response, archive.open('wb') as file:
         shutil.copyfileobj(response, file, 1024 * 1024)
-    if sha256(archive) != FLUTTER_SHA256:
+    if sha256(archive) != digest:
         raise RuntimeError('The downloaded Flutter is not the reviewed one')
     must('Flutter could not be unpacked', 'flutter', 'unzip', '-q', archive, '-d', WORK)
     archive.unlink()
@@ -192,17 +191,17 @@ def tools():
     env = {**clean, 'GEM_HOME': str(gems), 'GEM_PATH': str(gems), 'PUB_CACHE': str(WORK / 'pub'),
            'PATH': f'{gems / "bin"}:{WORK / "flutter/bin"}:{clean["PATH"]}', 'LANG': 'en_US.UTF-8',
            'COCOAPODS_DISABLE_STATS': 'true', 'FLUTTER_SUPPRESS_ANALYTICS': 'true',
-           'FLUTTER_XCODE_ARCHS': 'arm64', 'FLUTTER_XCODE_ONLY_ACTIVE_ARCH': 'YES'}
+           'FLUTTER_XCODE_ARCHS': chip, 'FLUTTER_XCODE_ONLY_ACTIVE_ARCH': 'YES'}
     must('CocoaPods could not be installed', 'cocoapods', 'gem', 'install', 'cocoapods', '-v', '1.16.2', '--no-document', env=env)
     return env
 
 
-# --- Another Mac holds the phone ---------------------------------------------
+# --- And holds the phones -----------------------------------------------------
 
 class Phone:
-    def __init__(self, kind, system):
-        PRIVATE.mkdir(parents=True, exist_ok=True)
-        self.recording = None
+    def __init__(self, name, kind, system):
+        self.private = PRIVATE / name
+        self.private.mkdir(parents=True)
         rows = lambda: json.loads(simctl('list', '--json'))
         runtime = lambda: next((x['identifier'] for x in rows()['runtimes']
                                 if x['isAvailable'] and x['version'].startswith(system) and 'iOS' in x['name']), None)
@@ -210,14 +209,15 @@ class Phone:
             must(f'iOS {system} could not be installed', 'system', 'xcodebuild', '-downloadPlatform', 'iOS',
                  '-buildVersion', system, limit=20 * 60)
         model = next(x['identifier'] for x in rows()['devicetypes'] if x['name'] == kind)
-        self.id = simctl('create', 'walk', model, runtime()).strip()
+        self.id = simctl('create', name, model, runtime()).strip()
         # The keyboard of the phone, not the one of the computer.
         subprocess.run(['defaults', 'write', 'com.apple.iphonesimulator', 'ConnectHardwareKeyboard', '-bool', 'false'])
         simctl('boot', self.id)
         must('The phone did not start', 'start', 'xcrun', 'simctl', 'bootstatus', self.id, '-b', limit=15 * 60)
         self.home = Path.home() / 'Library/Developer/CoreSimulator/Devices' / self.id / 'data'
         if kind.startswith('iPad'):  # only its window can be turned
-            subprocess.run(['open', '-a', 'Simulator', '--args', '-CurrentDeviceUDID', self.id])
+            subprocess.run(['open', Path(os.environ['DEVELOPER_DIR']) / 'Contents/Developer/Applications/Simulator.app',
+                            '--args', '-CurrentDeviceUDID', self.id])
 
     def install(self, app):
         simctl('install', self.id, app, limit=600)
@@ -237,7 +237,7 @@ class Phone:
 
     def launch(self):
         """Opens the app, or brings it back if it was open."""
-        said = simctl('launch', f'--stdout={PRIVATE / "app.log"}', f'--stderr={PRIVATE / "app.log"}', self.id, BUNDLE,
+        said = simctl('launch', f'--stdout={self.private / "app.log"}', f'--stderr={self.private / "app.log"}', self.id, BUNDLE,
                       '-AppleLanguages', '(es-CO)', '-AppleLocale', 'es_CO')
         return int(said.split(':')[1])
 
@@ -246,10 +246,10 @@ class Phone:
         if not re.fullmatch('[a-z0-9-]*', name):
             return False
         if what == 'picture':
-            simctl('io', self.id, 'screenshot', '--type=jpeg', PRIVATE / f'{name}.jpg')
+            simctl('io', self.id, 'screenshot', '--type=jpeg', self.private / f'{name}.jpg')
         elif what == 'record':
             self.recording = subprocess.Popen(
-                ['xcrun', 'simctl', 'io', self.id, 'recordVideo', '--codec=h264', '--force', str(PRIVATE / f'{name}.mov')],
+                ['xcrun', 'simctl', 'io', self.id, 'recordVideo', '--codec=h264', '--force', str(self.private / f'{name}.mov')],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             return 'started' in self.recording.stderr.readline().lower()
         elif what == 'stop':
@@ -296,27 +296,34 @@ class Phone:
             return False
 
 
-def walk(name):
-    _, kind, system = PHONES[name]
-    if sha256(PACKED) != os.environ['APP_SHA256']:
-        raise RuntimeError('The packed app is not the one that was compiled')
-    crypt('-d', PACKED, WORK / 'app.tar.gz')
-    subprocess.run(['tar', '-xzf', str(WORK / 'app.tar.gz'), '-C', str(WORK)], check=True)
-    began = time.time()
-    phone = Phone(kind, system)
-    phone.install(WORK / 'Runner.app')
-    problem = phone.walk()
-    report = phone.folder / 'report.json'
-    if report.is_file():
-        shutil.copy(report, PRIVATE)
+def walk(names):
+    mac, chosen = os.environ['MAC'], names.split()
+    codes = [walk_on(name, *MACS[mac][1][name]) for name in chosen]
+    return max(codes)
+
+
+def walk_on(name, kind, system):
+    print(f'\n{name}: {kind}, iOS {system}')
+    began, problem, report, phone = time.time(), None, None, None
+    try:
+        phone = Phone(name, kind, system)
+        phone.install(APP / 'build/ios/iphonesimulator/Runner.app')
+        problem = phone.walk()
+        report = json.loads((phone.folder / 'report.json').read_text(encoding='utf-8'))
+        shutil.copy(phone.folder / 'report.json', phone.private)
+    except (RuntimeError, OSError, subprocess.SubprocessError, StopIteration) as error:
+        # The next phone has its own walk. Only our own words may reach a public log.
+        problem = problem or (str(error) if type(error) is RuntimeError else type(error).__name__)
     for crash in (Path.home() / 'Library/Logs/DiagnosticReports').glob('Runner*.ips'):
         if crash.stat().st_mtime > began:
-            shutil.copy(crash, PRIVATE)
+            shutil.copy(crash, PRIVATE / name)
             problem = problem or 'THE APP CLOSED BY ITSELF'
-    quiet('system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '30m', '--style', 'compact',
-          '--predicate', 'process == "Runner"', limit=120)
-    lines, code = summary(json.loads(report.read_text(encoding='utf-8')) if report.is_file() else None, problem)
-    print(f'{kind}, iOS {system}', *lines, sep='\n')
+    if phone:
+        quiet(f'{name}/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '30m', '--style', 'compact',
+              '--predicate', 'process == "Runner"', limit=120)
+        quiet('simctl', 'xcrun', 'simctl', 'shutdown', phone.id, limit=120)
+    lines, code = summary(report, problem)
+    print(*lines, sep='\n')
     return code
 
 
@@ -341,15 +348,15 @@ def summary(report, problem=None, private=False):
     return [*lines, 'NOT WELL: ' + ', '.join(bad) if bad else 'ALL WELL'], 1 if bad else 0
 
 
-def seal(name):
+def seal():
     PRIVATE.mkdir(parents=True, exist_ok=True)
     SEALED.mkdir(parents=True, exist_ok=True)
     plain = WORK / 'result.zip'
     with zipfile.ZipFile(plain, 'w', zipfile.ZIP_DEFLATED) as archive:
-        for file in sorted(PRIVATE.iterdir()):
-            archive.write(file, file.name)
+        for file in sorted(x for x in PRIVATE.rglob('*') if x.is_file()):
+            archive.write(file, file.relative_to(PRIVATE))
     subprocess.run([OPENSSL, 'cms', '-encrypt', '-binary', '-stream', '-aes-256-cbc', '-outform', 'DER', '-in', str(plain),
-                    '-out', str(SEALED / f'{name}.cms'), str(BUILDER / 'ios_simulators_recipient.pem')], check=True)
+                    '-out', str(SEALED / 'walk.cms'), str(BUILDER / 'ios_simulators_recipient.pem')], check=True)
 
 
 # --- On the PC ---------------------------------------------------------------
@@ -364,16 +371,16 @@ def read(run_id, folder=None):
         subprocess.run(['gh', 'run', 'download', run_id, '--repo', REPOSITORY, '--pattern', 'walk-*', '--dir', temporary],
                        check=True, env=env)
         for file in sorted(Path(temporary).rglob('*.cms')):
-            plain, target = file.with_suffix('.zip'), folder / file.stem
+            plain, target = file.with_suffix('.zip'), folder / file.parent.name.removeprefix('walk-')
             subprocess.run([OPENSSL, 'cms', '-decrypt', '-binary', '-inform', 'DER', '-in', str(file), '-inkey', str(key),
                             '-out', str(plain)], check=True)
             with zipfile.ZipFile(plain) as archive:
                 archive.extractall(target)
-            report = target / 'report.json'
-            print(f'\n== {file.stem}: {target.as_posix()}')
-            if report.is_file() or file.stem in PHONES:
+            print(f'\n== {target.as_posix()}')
+            for phone in sorted(x for x in target.iterdir() if x.is_dir()):
+                report = phone / 'report.json'
                 lines, bad = summary(json.loads(report.read_text(encoding='utf-8')) if report.is_file() else None, private=True)
-                print(*lines, sep='\n')
+                print(f'\n{phone.name}', *lines, sep='\n')
                 code = max(code, bad)
     return code
 

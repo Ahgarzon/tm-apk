@@ -24,8 +24,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("if: github.actor_id == '114458437' && github.triggering_actor == github.actor", WORKFLOW)
         self.assertIn('permissions:\n  contents: read\n', WORKFLOW)
         self.assertNotIn('pull_request', WORKFLOW)
-        for job in ('build:\n    needs: check', 'walk:\n    needs: [check, build]'):
-            self.assertIn(job, WORKFLOW)
+        self.assertIn('walk:\n    needs: check\n', WORKFLOW)
 
     def test_one_secret_that_no_script_writes_in_the_workflow(self):
         self.assertEqual(set(re.findall(r'secrets\.(\w+)', WORKFLOW)), {'TOURMAPS_SOURCE_SSH_KEY'})
@@ -35,8 +34,8 @@ class Workflow(unittest.TestCase):
     def test_actions_are_pinned_and_macs_are_the_free_ones(self):
         for action in re.findall(r'uses: (\S+)', WORKFLOW):
             self.assertRegex(action, r'^actions/[a-z-]+@[0-9a-f]{40}$')
-        self.assertLessEqual({mac for mac, *_ in simulators.PHONES.values()}, {'macos-15', 'macos-26', 'xcode-27'})
-        self.assertLessEqual(len(simulators.PHONES), 5)  # the free account has five Macs at once
+        # GitHub charges for the names that end in -large and -xlarge.
+        self.assertLessEqual(set(simulators.MACS), {'macos-15', 'macos-26', 'xcode-27', 'macos-26-intel'})
 
 
 class Asked(unittest.TestCase):
@@ -50,15 +49,18 @@ class Asked(unittest.TestCase):
                 simulators.check()
             return dict(line.split('=', 1) for line in said.read_text().splitlines())
 
-    def test_every_phone_unless_some_are_named(self):
+    def test_every_phone_of_a_mac_unless_some_are_named(self):
         said = self.check({'source_commit': 'a' * 40})
-        self.assertEqual([x['phone'] for x in json.loads(said['phones'])], list(simulators.PHONES))
-        said = self.check({'source_commit': 'a' * 40, 'phones': ['tablet']})
-        self.assertEqual(json.loads(said['phones']), [{'phone': 'tablet', 'mac': 'macos-15'}])
+        self.assertEqual([x['mac'] for x in json.loads(said['macs'])], ['macos-26', 'xcode-27'])
+        self.assertEqual(json.loads(said['macs'])[0]['phones'].split(), list(simulators.MACS['macos-26'][1]))
+        said = self.check({'source_commit': 'a' * 40, 'macs': ['macos-15', 'xcode-27'], 'phones': ['small']})
+        self.assertEqual(json.loads(said['macs']), [{'mac': 'macos-15', 'xcode': '26.3', 'phones': 'small'}])
 
-    def test_nothing_but_a_full_commit_and_known_phones(self):
+    def test_nothing_but_a_full_commit_and_known_names(self):
+        good = {'source_commit': 'a' * 40}
         for request in ({'source_commit': 'main'}, {'source_commit': 'a' * 39}, {'source_commit': None},
-                        {'source_commit': 'a' * 40, 'phones': ['$(id)']}):
+                        {**good, 'macs': ['macos-26-xlarge']}, {**good, 'phones': ['$(id)']},
+                        {**good, 'macs': ['xcode-27'], 'phones': ['small']}):
             with self.assertRaises(RuntimeError):
                 self.check(request)
 

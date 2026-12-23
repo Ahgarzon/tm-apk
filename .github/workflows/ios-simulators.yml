@@ -6,10 +6,10 @@ on:
         description: Full SHA of the app commit to walk through
         required: true
         type: string
-      phones:
-        description: Names of builder/ios_simulators.py separated by spaces; empty means all
-        required: false
-        default: ''
+      macs:
+        description: Free Macs of builder/ios_simulators.py, separated by spaces
+        required: true
+        default: macos-26 xcode-27
         type: string
   push:
     # Until this file is in main nobody can start it by hand: pushing a new
@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       commit: ${{ steps.asked.outputs.commit }}
-      phones: ${{ steps.asked.outputs.phones }}
+      macs: ${{ steps.asked.outputs.macs }}
     steps:
       - name: Get only this public builder, pinned to this workflow revision
         env:
@@ -39,71 +39,26 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
           python3 -m unittest discover -s builder -p 'test_ios_simulators.py'
       - id: asked
-        name: Accept only a full commit SHA and known phones
+        name: Accept only a full commit SHA and known Macs
         env:
           REQUESTED_COMMIT: ${{ inputs.source_commit }}
-          REQUESTED_PHONES: ${{ inputs.phones }}
+          REQUESTED_MACS: ${{ inputs.macs }}
         run: python3 builder/ios_simulators.py check
-  build:
-    needs: check
-    name: Compile the app once
-    # macos-26 has the Xcode of the store archive, but tonight nobody gets one:
-    # this image starts in minutes and has the same iOS 26.
-    runs-on: macos-15
-    timeout-minutes: 80
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app
-      SOURCE_COMMIT: ${{ needs.check.outputs.commit }}
-    outputs:
-      sha256: ${{ steps.build.outputs.sha256 }}
-    steps:
-      - name: Get only this public builder, pinned to this workflow revision
-        env:
-          BUILDER_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          git init --quiet .
-          git remote add origin https://github.com/Ahgarzon/tm-apk.git
-          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
-          git checkout --quiet --detach FETCH_HEAD
-      - id: build
-        name: Compile exactly that commit of the private app
-        env:
-          TOURMAPS_SOURCE_SSH_KEY: ${{ secrets.TOURMAPS_SOURCE_SSH_KEY }}
-        run: python3 builder/ios_simulators.py build
-      - name: Hand the encrypted app to the phones
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: app
-          path: ${{ runner.temp }}/ios-simulators/packed/app.enc
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
-      - name: Encrypt the complete output
-        if: always()
-        run: python3 builder/ios_simulators.py seal build
-      - name: Keep the encrypted output three days
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: walk-build
-          path: ${{ runner.temp }}/ios-simulators/sealed/*.cms
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
-          overwrite: true
   walk:
-    needs: [check, build]
-    name: Walk on ${{ matrix.phone }}
+    needs: check
+    name: ${{ matrix.mac }} (${{ matrix.phones }})
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.check.outputs.phones) }}
+        include: ${{ fromJSON(needs.check.outputs.macs) }}
+    # Every Mac does the whole job: a free one is hard to get, so none waits for another.
     runs-on: ${{ matrix.mac }}
-    timeout-minutes: 60
+    timeout-minutes: 170
     env:
-      PHONE: ${{ matrix.phone }}
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app
+      MAC: ${{ matrix.mac }}
+      PHONES: ${{ matrix.phones }}
+      SOURCE_COMMIT: ${{ needs.check.outputs.commit }}
     steps:
       - name: Get only this public builder, pinned to this workflow revision
         env:
@@ -114,27 +69,21 @@ jobs:
           git remote add origin https://github.com/Ahgarzon/tm-apk.git
           git fetch --quiet --depth=1 origin "$BUILDER_SHA"
           git checkout --quiet --detach FETCH_HEAD
-          # The newest Xcode of this Mac has all its simulators.
-          echo "DEVELOPER_DIR=$(ls -d /Applications/Xcode_*.*[0-9].app | sort -V | tail -1)" >> "$GITHUB_ENV"
-      - name: Receive the encrypted app
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: app
-          path: ${{ runner.temp }}/ios-simulators/packed
-      - name: Walk through the app
+      - name: Compile exactly that commit of the private app
         env:
           TOURMAPS_SOURCE_SSH_KEY: ${{ secrets.TOURMAPS_SOURCE_SSH_KEY }}
-          APP_SHA256: ${{ needs.build.outputs.sha256 }}
-        run: python3 builder/ios_simulators.py walk "$PHONE"
+        run: python3 builder/ios_simulators.py build
+      - name: Walk through the app on each phone
+        run: python3 builder/ios_simulators.py walk "$PHONES"
       - name: Encrypt the pictures and the complete output
         if: always()
-        run: python3 builder/ios_simulators.py seal "$PHONE"
+        run: python3 builder/ios_simulators.py seal
       - name: Keep the encrypted output three days
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: walk-${{ matrix.phone }}
-          path: ${{ runner.temp }}/ios-simulators/sealed/*.cms
+          name: walk-${{ matrix.mac }}
+          path: ${{ runner.temp }}/ios-simulators/sealed/walk.cms
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
