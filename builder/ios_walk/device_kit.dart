@@ -397,11 +397,15 @@ class Walk {
     note('pieces', service.voices.length - served);
     note('mouth', mouth);
     if (mouth.isEmpty) return;
-    var opened = false, moves = 0, widest = 0;
+    // Each time that it turns back. The phone's voice never closes it between two words.
+    var opening = true, moves = 0, widest = 0, end = mouth.first[1];
     for (final [_, open] in mouth) {
       widest = math.max(widest, open);
-      if (open > 25 != opened) {
-        opened = !opened;
+      if (opening ? open > end : open < end) {
+        end = open;
+      } else if ((open - end).abs() >= 15) {
+        opening = !opening;
+        end = open;
         moves++;
       }
     }

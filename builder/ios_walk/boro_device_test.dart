@@ -85,6 +85,8 @@ class _Tour {
       if (!navigator.canPop()) return;
       navigator.pop();
       await walk.pause(.7);
+      // A slow Mac is still taking it away, and what is asked to that one is lost.
+      if (!navigator.canPop()) await walk.until('the conversation closes', () => !_chatting);
     }
   }
 

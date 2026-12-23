@@ -62,7 +62,9 @@ MACS = {
     'xcode-27': ('27.2', {
         'large': ('iPhone 18 Pro Max', '27.2'), 'tablet': ('iPad Pro 13-inch (M5)', '27.2')}),
 }
-# Free when the others are all taken, but it draws by itself: its iPad is the one with fewer points.
+# Free when the others are all taken, but slow: its iPad is the one with fewer points. Its graphics
+# memory loses blocks of 32 rows of a picture until the app opens it again (seen on 2 of 3 phones, never
+# on an Apple chip): what it says about the app is good, how Boro is drawn is judged on the others.
 MACS['macos-26-intel'] = ('26.6', {**MACS['macos-26'][1], 'tablet': ('iPad mini (A17 Pro)', '26.5')})
 STORE = 'store-checks'
 HEARING = 'hearing'
@@ -500,6 +502,8 @@ def walk_on(name, kind, system):
         quiet('simctl', 'xcrun', 'simctl', 'shutdown', phone.id, limit=120)
     lines, code = summary(report, problem)
     print(*lines, sep='\n')
+    if SLOW:
+        print('NOTE: this Mac may lose strips of a picture: judge the drawing on an Apple chip')
     return code
 
 
