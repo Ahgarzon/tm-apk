@@ -399,7 +399,7 @@ def listens(visit):
 
 
 def answers_to_his_name(visit, check):
-    """«Boro», said out loud by up to four recorded people. No question goes to the public assistant."""
+    """«Boro», said out loud by up to four synthetic voices. No question goes to the public assistant."""
     # The app only promises it in Spanish, because that is the language of the ear that Android has.
     missed, took = False if visit.device['language'].startswith('es') else None, []
     for number, voice in enumerate(VOICES, 1):
