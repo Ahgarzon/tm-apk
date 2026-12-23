@@ -16,6 +16,7 @@ that finds no free Mac in 15 minutes: gh run rerun RUN_ID --failed asks again.
 On the PC with the private key (its file is named by IOS_SIMULATORS_KEY):
     python builder/ios_simulators.py read RUN_ID [FOLDER]
 """
+import array
 import hashlib
 import json
 import os
@@ -304,16 +305,23 @@ def walk(names):
 
 def walk_on(name, kind, system):
     print(f'\n{name}: {kind}, iOS {system}')
-    began, problem, report, phone = time.time(), None, None, None
+    began, problem, report, phone, ear = time.time(), None, None, None, None
     try:
         phone = Phone(name, kind, system)
         phone.install(APP / 'build/ios/iphonesimulator/Runner.app')
+        ear = listen(phone.private)
         problem = phone.walk()
         report = json.loads((phone.folder / 'report.json').read_text(encoding='utf-8'))
-        shutil.copy(phone.folder / 'report.json', phone.private)
+        for step in report['steps']:
+            if step.get('mouth'):
+                step['heard'] = heard(phone.private, step['mouth'][0][0] / 1000, step['mouth'][-1][0] / 1000)
+        (phone.private / 'report.json').write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
     except (RuntimeError, OSError, subprocess.SubprocessError, StopIteration) as error:
         # The next phone has its own walk. Only our own words may reach a public log.
         problem = problem or (str(error) if type(error) is RuntimeError else type(error).__name__)
+    if ear:
+        ear.send_signal(signal.SIGINT)
+        ear.wait(30)
     for crash in (Path.home() / 'Library/Logs/DiagnosticReports').glob('Runner*.ips'):
         if crash.stat().st_mtime > began:
             shutil.copy(crash, PRIVATE / name)
@@ -327,6 +335,29 @@ def walk_on(name, kind, system):
     return code
 
 
+def listen(folder):
+    """Records what the phone plays. The walk goes on without it if this Mac does not allow it."""
+    program = WORK / 'sound'
+    if not program.exists() and quiet('sound', 'xcrun', '--sdk', 'macosx', 'swiftc', '-O',
+                                      BUILDER / 'ios_simulators_sound.swift', '-o', program, limit=240) != 0:
+        return None
+    return subprocess.Popen([program, folder], stdin=subprocess.DEVNULL,
+                            stdout=(PRIVATE / 'sound.log').open('a'), stderr=subprocess.STDOUT)
+
+
+def heard(folder, since, until):
+    """Share of that moment, in tenths of a second, in which something sounded. None: it was not recorded."""
+    try:
+        start = float((folder / 'sound.txt').read_text())
+        with (folder / 'sound.pcm').open('rb') as file:
+            file.seek(max(0, int((since - start) * 16000)) * 2)
+            samples = array.array('h', file.read(int((until - since) * 16000) * 2))
+    except (OSError, ValueError):
+        return None
+    pieces = [samples[i:i + 1600] for i in range(0, len(samples), 1600)]
+    return sum(max(map(abs, x)) > 300 for x in pieces) / len(pieces) if pieces else None
+
+
 def summary(report, problem=None, private=False):
     """The lines to print and the exit code. Only [private] ones say what went wrong."""
     lines, bad = [], [problem] if problem else []
@@ -334,7 +365,10 @@ def summary(report, problem=None, private=False):
         return ['THE WALK LEFT NO REPORT', *bad], 1
     for step in report['steps']:
         lines.append(f'{"ok " if step["ok"] else "BAD"} {step["name"]:<16} {step["seconds"]:6.1f} s  {step["memory"]:4d} MB  '
-                     f'{step["frames"]:4d} frames, 9 of 10 under {step["build90"] + step["raster90"]} ms, slowest {step["worst"]} ms')
+                     f'{step["frames"]:4d} frames, 9 of 10 under {step["build90"] + step["raster90"]} ms, slowest {step["worst"]} ms'
+                     + ('' if step.get('heard') is None else f', heard {step["heard"]:.0%} of the time'))
+        if step.get('heard') is not None and step['heard'] < .5:
+            bad.append(f'{step["name"]} was not heard')
         if not step['ok']:
             bad.append(step['name'])
             if private:

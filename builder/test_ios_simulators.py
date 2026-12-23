@@ -1,3 +1,4 @@
+import array
 import contextlib
 import io
 import json
@@ -127,6 +128,17 @@ class Result(unittest.TestCase):
                       {**REPORT, 'errors': [{'error': 'x', 'times': 2, 'step': 'map', 'stack': ''}]}, None):
             self.assertEqual(simulators.summary(wrong)[1], 1)
         self.assertEqual(simulators.summary(REPORT, 'OUT OF TIME')[1], 1)
+
+    def test_a_mouth_that_moves_in_silence_is_not_well(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            self.assertIsNone(simulators.heard(folder, 1001, 1002))
+            (folder / 'sound.txt').write_text('1000.0\n')
+            (folder / 'sound.pcm').write_bytes(array.array('h', [0] * 16000 + [9000, -9000] * 8000 + [0] * 16000).tobytes())
+            loud, half, quiet = (simulators.heard(folder, *x) for x in ((1001, 1002), (1000.5, 1001.5), (1002, 1003)))
+        self.assertEqual((loud, half, quiet), (1, .5, 0))
+        for share, code in ((loud, 0), (quiet, 1), (None, 0)):
+            self.assertEqual(simulators.summary({**REPORT, 'steps': [{**STEP, 'heard': share}]})[1], code)
 
     def test_the_public_log_has_no_words_of_the_app(self):
         report = {**REPORT, 'steps': [{**STEP, 'ok': False, 'problem': 'private words'}],
