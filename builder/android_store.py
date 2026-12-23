@@ -20,11 +20,12 @@ from android_matrix import OWNER_ID, open_sealed, phone as row, sealing_key
 
 REQUEST = Path(__file__).with_name('requests') / 'android-store.json'
 DEVICES = {
-    'telefono': row(36, 1080*160/420, 2400*160/420, 420, ''),
+    'telefono': row(34, 1080*160/420, 2400*160/420, 420, ''),  # the map of the emulator of Android 16 freezes
     'tableta': row(34, 800, 1280, 320, '', memory=6144),
 }
 MOST_QUESTIONS = {'telefono': 3, 'tableta': 2}  # in one run: he answers with one person's allowance
-WALK, TOWER, NEAR = 'Márcame una ruta cerca de mí', 'Cuéntame de la Torre del Reloj', 'Qué visitar cerca de mí'
+WALK, TOWER = 'Márcame una ruta cerca de mí', 'Cuéntame de la Torre del Reloj'
+NAMED = 'Márcame una ruta por la Torre del Reloj, Santo Domingo y el Puente del Humilladero'
 PLACES = {'torre': ('torre', 'Torre del Reloj'), 'humilladero': ('humilladero', 'Puente del Humilladero'),
           'ermita': ('ermita', 'Ermita de Jes')}
 DAYS = {'viernes': ('Viernes Santo', ('María Salomé', 'La Magdalena', 'La Piedad', 'El Traslado de Cristo al Sepulcro',
@@ -73,7 +74,7 @@ def store_visit(phone, name, device, questions, env):
     """The visit of the matrix with other habits: it keeps its pictures private and takes many of each screen."""
     import build as b
     from android_matrix_phone import PROBLEM, Visit, answer, black
-    from native_qa import PACKAGE, SEND, on_map, writing_field
+    from native_qa import PACKAGE, SEND, on_map, reach_map, writing_field
 
     class Store(Visit):
         def __init__(self):
@@ -166,6 +167,23 @@ def store_visit(phone, name, device, questions, env):
                     raise RuntimeError('The map stays black')
                 time.sleep(2)
 
+        def alive(self):
+            """The map of a busy emulator may stay as it was first drawn. Then the app starts again."""
+            for _ in range(3):
+                self.back_to_map()
+                self.find('LUGAR FRENTE A TI', 60)
+                self.drawn(120)
+                before = phone.ask('exec-out', 'screencap')
+                self.zoom()
+                if changed(before, phone.ask('exec-out', 'screencap')):
+                    return self.zoom(closer=True)
+                self.picture('mapa-congelado')
+                phone.shell('am force-stop '+PACKAGE)
+                time.sleep(3)
+                self.launch()
+                reach_map(phone, 'Boro', fresh=False)
+            raise RuntimeError('The map stays frozen')
+
         def quiet(self):
             """Closes the story of the place in front, which would cover the map."""
             if story := self.find('Cerrar audio guía', 3):
@@ -247,6 +265,16 @@ def store_visit(phone, name, device, questions, env):
     return Store()
 
 
+def changed(before, after):
+    """Whether the middle of two pictures of the screen, as screencap gives them, is another one."""
+    width, height = (int.from_bytes(before[at:at+4], 'little') for at in (0, 4))
+    if len(before) != len(after) or not width:
+        return False
+    start = len(before)-4*width*height
+    dots = [start+4*(y*width+x) for y in range(height*35//100, height*60//100, 9) for x in range(width//20, width*7//10, 9)]
+    return sum(before[at:at+3] != after[at:at+3] for at in dots) > .1*len(dots)
+
+
 def compile_writer(phone, env):
     import build as b
     sdk, java, folder = Path(env['ANDROID_HOME']), Path(env['JAVA_HOME']) / 'bin', b.ROOT / 'writer'
@@ -269,21 +297,21 @@ def main_map(visit):
     visit.back_to_map()
     visit.find('LUGAR FRENTE A TI', 60)
     visit.drawn(120)
-    visit.burst('mapa', 12, .5)
+    visit.burst('mapa', 10, .3)
     for number in (1, 2):
         visit.zoom()
-        visit.burst(f'mapa-lejos-{number}', 12, .5)
+        time.sleep(8)  # the streets arrive later than the places
+        visit.burst(f'mapa-lejos-{number}', 16 if number == 1 else 10, .3)
 
 
 def map_again(visit):
     """After the first chat the map no longer explains who Boro is."""
     visit.back_to_map()
     time.sleep(5)
-    visit.burst('mapa-sin-aviso', 10, .5)
+    visit.burst('mapa-sin-aviso', 14, .3)
     visit.zoom()
-    visit.burst('mapa-sin-aviso-lejos', 10, .5)
-    visit.quiet()
-    visit.burst('mapa-sin-audio', 10, .5)
+    time.sleep(8)
+    visit.burst('mapa-sin-aviso-lejos', 14, .3)
 
 
 def menu(visit):
@@ -426,16 +454,29 @@ def walk(visit):
         visit.back_to_map()
         visit.open_chat()
     visit.ask(WALK, button=True)
+    see_walk(visit, 'ruta')
+
+
+def named_walk(visit):
+    if not visit.phone.until(visit.chat, 3):
+        visit.back_to_map()
+        visit.open_chat()
+    time.sleep(3)
+    visit.forget()
+    visit.ask(NAMED)
+    see_walk(visit, 'ruta-con-nombres')
+
+
+def see_walk(visit, short):
     if not visit.find('Ver recorrido completo', 60):  # he opens its own page by himself
         raise RuntimeError('The walk did not open')
-    visit.picture('ruta-recien')
     visit.drawn(60)
     time.sleep(8)
-    visit.burst('ruta', 4, 4)
+    visit.burst(short, 4, 4)
     visit.press('Ver recorrido completo', wait=6)
-    visit.burst('ruta-completa', 3, 3)
+    visit.burst(short+'-completa', 3, 3)
     visit.drag(.5, .85, .5, .55)
-    visit.burst('ruta-paradas', 2, 3)
+    visit.burst(short+'-paradas', 2, 3)
 
 
 def walk_on_map(visit):
@@ -447,7 +488,8 @@ def walk_on_map(visit):
     visit.burst('ruta-en-el-mapa', 10, .5)
     visit.quiet()
     visit.zoom()
-    visit.burst('ruta-en-el-mapa-lejos', 10, .5)
+    time.sleep(8)
+    visit.burst('ruta-en-el-mapa-lejos', 12, .3)
 
 
 def answers(words, short, button=False):
@@ -458,10 +500,10 @@ def answers(words, short, button=False):
         time.sleep(3)
         visit.forget()
         visit.ask(words, button)
-        visit.burst(short, 4, 2)
-        for number in (1, 2, 3):
-            visit.drag(.5, .84, .5, .62 if number == 1 else .55)
-            visit.burst(f'{short}-subiendo-{number}', 2, 2)
+        visit.burst(short, 4, .5)
+        for number in (1, 2, 3):  # the first two while he still speaks
+            visit.drag(.5, .84, .5, .62 if number == 1 else .7)
+            visit.burst(f'{short}-subiendo-{number}', 4 if number < 3 else 2, .5)
     return screen
 
 
@@ -550,7 +592,7 @@ PARTS = {
     'lugares': {'torre': place('torre'), 'humilladero': place('humilladero'), 'ermita': place('ermita'), 'ciudades': cities,
                 'mi-plan': my_plan, 'popayan': popayan, 'descargar': download, 'pasaporte': passport, 'rutas': transport},
     'chat': {'saludo': hello, 'ruta': walk, 'ruta-en-el-mapa': walk_on_map, 'respuesta': answers(TOWER, 'boro-respuesta'),
-             'cerca': answers(NEAR, 'boro-cerca', button=True)},
+             'ruta-con-nombres': named_walk, 'ruta-con-nombres-en-el-mapa': walk_on_map},
     'semana': {'recorrido-viernes': procession('viernes'), 'viernes': day('viernes'), 'pasos-viernes': steps_of('viernes'),
                'junta': junta, 'panel': holy_week_panel, 'jueves': day('jueves'), 'recorrido-jueves': procession('jueves'),
                'procesiones': live},
@@ -560,7 +602,7 @@ PARTS = {
 def visit():
     import build as b
     from android_matrix_phone import OUT, create, dress, health, install, seal_log, turn_off, turn_on
-    from native_qa import Phone, reach_map, screen_reader
+    from native_qa import PACKAGE, Phone, reach_map, screen_reader
     name, part = os.environ['DEVICE'], os.environ['PART']
     device, wanted = DEVICES[name], os.environ.get('STEPS', '').split() or list(PARTS[part])
     OUT.mkdir()
@@ -579,22 +621,37 @@ def visit():
             phone.ask('root')
             phone.ask('wait-for-device', timeout=60)
             time.sleep(5)
-            # No dots of the microphone and the GPS, no lessons of the launcher, no buttons under the app.
+            # No dots of the microphone and the GPS, no buttons under the app.
             for command in ('cmd device_config set_sync_disabled_for_tests persistent',
                             'cmd device_config put privacy camera_mic_icons_enabled false default',
                             'cmd device_config put privacy location_indicators_enabled false default',
-                            'cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural',
-                            *(['setprop persist.sys.test_harness 1'] if name == 'tableta' else [])):
+                            'cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural'):
                 phone.shell(command)
             dress(phone, device, emulator)
+            if name == 'tableta':  # its launcher keeps a row of apps of others under the one in front
+                home = phone.shell('cmd package resolve-activity --brief -a android.intent.action.MAIN '
+                                   '-c android.intent.category.HOME').splitlines()[-1].partition('/')[0]
+                phone.shell('pm disable-user --user 0 '+home)
             allowed = MOST_QUESTIONS[name] if os.environ.get('QUESTIONS') == 'true' else 0
             shown = store_visit(phone, f'{name}-{part}', device, allowed, env)
             shown.status_bar()
             install(shown, apk, 'install-candidate')
-            shown.launch()
-            reach_map(phone, 'Boro')
+            for last in (False, True):
+                shown.launch()
+                try:
+                    reach_map(phone, 'Boro')
+                    break
+                except RuntimeError:
+                    shown.picture('sin-mapa')
+                    if last:
+                        raise
+                    phone.shell('am force-stop '+PACKAGE)  # once more, as a visitor would do
             shown.status_bar()
             print('Store pictures: on the map.', flush=True)
+            with shown.step('mapa-vivo'):
+                shown.alive()
+                shown.press('Ciudades', wait=4)  # until another page is seen, Android 14 darkens the status bar
+                shown.back_to_map()
             for step in wanted:
                 if time.monotonic()-shown.begun > 27*60:  # what is ready has to arrive
                     shown.told(step, None, 'no time left')

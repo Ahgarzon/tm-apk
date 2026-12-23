@@ -6,9 +6,6 @@ on:
     paths: [builder/requests/android-store.json]
 permissions:
   contents: read
-concurrency:
-  group: tourmaps-store-pictures-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
   plan:
     if: github.actor_id == '114458437'

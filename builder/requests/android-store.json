@@ -1,15 +1,11 @@
 {
-  "note": "Pictures of the public Android 1.0.74 (98) for its page in Google Play. The APKs are the ones of an earlier run.",
+  "note": "Second set: Android 14 on both, and nothing under the app of the tablet.",
   "apk_run": "51315661779",
   "questions": true,
   "visits": [
     {"device": "telefono", "part": "chat"},
     {"device": "telefono", "part": "mapa"},
-    {"device": "telefono", "part": "lugares"},
-    {"device": "telefono", "part": "semana"},
     {"device": "tableta", "part": "chat", "steps": ["saludo", "ruta", "ruta-en-el-mapa", "respuesta"]},
-    {"device": "tableta", "part": "mapa"},
-    {"device": "tableta", "part": "lugares"},
-    {"device": "tableta", "part": "semana"}
+    {"device": "tableta", "part": "mapa"}
   ]
 }
