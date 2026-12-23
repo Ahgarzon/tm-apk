@@ -68,7 +68,13 @@ class _Tour {
     await _toMap();
     // His face on the map; on a short map only the toolbar has him.
     final face = _named('_Portrait');
-    await walk.tap(walk.seen(face) ? face : _named('TourmapsWakeAccess'));
+    for (var again = 0; again < 3 && !_chatting; again++) {
+      // The screen before may still be leaving on top of him.
+      await walk.tap(walk.seen(face) ? face : _named('TourmapsWakeAccess'));
+      for (var i = 0; i < 20 && !_chatting; i++) {
+        await walk.pause(.2);
+      }
+    }
     await walk.until('the conversation opens', () => _chatting);
     await walk.pause(.9); // it slides in
   }
@@ -285,6 +291,7 @@ class _Tour {
 
   Future<void> _walk() async {
     service.voice = true;
+    walk.note('positions', Ear.positions);
     await _ask('Llévame al Puente del Humilladero');
     await walk.until('the walk opens', () => walk.seen(find.text('Tu ruta en TourMaps')), seconds: 60);
     await walk.pause(5);

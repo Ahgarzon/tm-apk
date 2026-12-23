@@ -366,11 +366,13 @@ class Walk {
       final waited = Stopwatch()..start();
       await until('he starts to speak', speaking, seconds: 25);
       note('silence', waited.elapsedMilliseconds / 1000);
-      final clock = Stopwatch()..start();
+      // He may say first that he is looking for it: a short silence is not the end.
+      final clock = Stopwatch()..start(), quiet = Stopwatch()..start();
       var shown = false;
-      while (speaking() && clock.elapsedMilliseconds < seconds * 1000) {
+      while (quiet.elapsedMilliseconds < 3000 && clock.elapsedMilliseconds < seconds * 1000) {
         final engine = boro;
-        if (engine != null) {
+        if (speaking()) quiet.reset();
+        if (engine != null && speaking()) {
           mouth.add([DateTime.now().millisecondsSinceEpoch, ((engine.openness as double) * 100).round()]);
         }
         if (!shown && clock.elapsedMilliseconds > 1500) {
@@ -379,7 +381,7 @@ class Walk {
         }
         await pause(.03);
       }
-      note('spoke', clock.elapsedMilliseconds / 1000);
+      note('spoke', (clock.elapsedMilliseconds - quiet.elapsedMilliseconds) / 1000);
     } finally {
       if (recording) await outside.ask('stop', name);
     }
@@ -489,11 +491,40 @@ class Ear extends BinaryMessenger {
             code: 'onDeviceError', message: 'on device recognition is not supported on this device'));
       }
     }
-    return _phone.send(channel, message);
+    final answer = _phone.send(channel, message);
+    return channel == 'flutter.baseflow.com/geolocator_apple' ? answer?.then(_walker) : answer;
+  }
+
+  /// The first positions as the phone gave them: age in milliseconds and the rest.
+  static final positions = <Map<String, Object?>>[];
+
+  /// The position that a Mac gives may be simulated, old or rough, and the app
+  /// refuses those. Here it is the one of somebody who walks with a good signal.
+  static ByteData? _walker(ByteData? message) {
+    try {
+      final told = message == null ? null : _codec.decodeEnvelope(message);
+      if (told is Map && told['latitude'] is num) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (positions.length < 8) {
+          positions.add({
+            'age': now - ((told['timestamp'] ?? now) as num),
+            for (final key in const ['accuracy', 'is_mocked', 'speed', 'speed_accuracy']) key: told[key],
+          });
+        }
+        return _codec.encodeSuccessEnvelope(
+            {...told, 'timestamp': now.toDouble(), 'accuracy': 8.0, 'is_mocked': false});
+      }
+    } on PlatformException catch (_) {
+      // What went wrong stays as the phone said it.
+    }
+    return message;
   }
 
   @override
   void setMessageHandler(String channel, MessageHandler? handler) {
+    if (channel == 'flutter.baseflow.com/geolocator_updates_apple' && handler != null) {
+      return _phone.setMessageHandler(channel, (message) => handler(_walker(message)));
+    }
     if (channel != 'plugin.csdcorp.com/speech_to_text' || handler == null) {
       return _phone.setMessageHandler(channel, handler);
     }
