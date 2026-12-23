@@ -58,6 +58,9 @@ class Asked(unittest.TestCase):
         said = self.check({'source_commit': 'a' * 40, 'macs': ['macos-15', 'xcode-27'], 'phones': ['small']})
         self.assertEqual(json.loads(said['macs']), [
             {'result': 'macos-15', 'mac': 'macos-15', 'xcode': '26.3', 'phones': 'small'}])
+        said = self.check({'source_commit': 'a' * 40, 'macs': ['macos-26-intel'], 'phones': ['small', 'large']})
+        self.assertEqual([(x['result'], x['mac'], x['phones']) for x in json.loads(said['macs'])], [
+            ('macos-26-intel-small', 'macos-26-intel', 'small'), ('macos-26-intel-large', 'macos-26-intel', 'large')])
         said = self.check({'source_commit': 'a' * 40, 'macs': [], 'store_checks': True})
         self.assertEqual(json.loads(said['macs']), [
             {'result': 'store', 'mac': 'macos-26', 'xcode': '26.6', 'phones': 'store-checks'}])

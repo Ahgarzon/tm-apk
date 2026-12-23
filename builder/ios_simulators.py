@@ -73,7 +73,8 @@ CALLS = {  # the language that the app asks for, and how a visitor calls him
 NOT_PEOPLE = {'Albert', 'Bad News', 'Bahh', 'Bells', 'Boing', 'Bubbles', 'Cellos', 'Good News', 'Jester', 'Organ', 'Superstar',
               'Trinoids', 'Whisper', 'Wobble', 'Zarvox'}
 CLOSED = 'THE APP CLOSED BY ITSELF'
-WALK_LIMIT = 20 * 60  # for each phone; the job allows more, so a stuck walk still leaves its pictures
+# For each phone; the job allows more, so a stuck walk still leaves its pictures.
+WALK_LIMIT = (45 if platform.machine() == 'x86_64' else 20) * 60
 
 BUILDER = Path(__file__).resolve().parent
 WORK = Path(os.environ.get('RUNNER_TEMP') or tempfile.gettempdir()) / 'ios-simulators'
@@ -147,7 +148,10 @@ def check():
         if mac not in MACS:
             raise RuntimeError('macs must be names of builder/ios_simulators.py: ' + ' '.join(MACS))
         xcode, own = MACS[mac]
-        if chosen := [x for x in own if not phones or x in phones]:
+        chosen = [x for x in own if not phones or x in phones]
+        if mac.endswith('-intel'):  # too slow for more than one phone
+            rows += [{'result': f'{mac}-{x}', 'mac': mac, 'xcode': xcode, 'phones': x} for x in chosen]
+        elif chosen:
             rows.append({'result': mac, 'mac': mac, 'xcode': xcode, 'phones': ' '.join(chosen)})
     if asked.get('store_checks') is True:  # the Mac and Xcode of the store archive
         rows.append({'result': 'store', 'mac': 'macos-26', 'xcode': MACS['macos-26'][0], 'phones': STORE})
