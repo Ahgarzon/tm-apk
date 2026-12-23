@@ -384,6 +384,19 @@ def screen(width, height, *pieces, more=0):
 class PhoneButtons(unittest.TestCase):
     BAR, BACK, HOME = (0, 60, 90, 80), (10, 60, 30, 80), (40, 60, 60, 80)
 
+    def test_android_starts_with_the_buttons_of_that_phone(self):
+        # Android 16 kept a bar of half the height, with the buttons cut, when it was told with the launcher already up.
+        for buttons, mode in ((True, 'threebutton'), (False, 'gestural')):
+            said = []
+            phone = types.SimpleNamespace(ask=lambda *_, **__: b'', adb='', env={},
+                                          shell=lambda command, said=said: said.append(command) or '0')
+            with patch.multiple(driver, wait_until_booted=lambda *_, **__: None, wait_until_calm=lambda *_: 0), \
+                    patch.object(driver.time, 'sleep'), patch.object(driver.threading, 'Thread'):
+                driver.dress(phone, matrix.phone(36, 412, 915, 420, 'x', buttons=buttons), None)
+            told = [command for command in said if 'navbar.' in command]
+            self.assertEqual([command.rpartition('.')[2] for command in told], [mode])
+            self.assertLess(said.index(told[0]), said.index('stop'))
+
     def look(self, bar, drawing, pictures=1, buttons=True, drawn_by='com.android.systemui'):
         """How a visit with that bar ends. The drawing of each button is smaller than what can be touched."""
         nodes = [node(package=drawn_by, id=drawn_by+':id/'+name, box=box)
@@ -428,7 +441,7 @@ class PhoneButtons(unittest.TestCase):
 
 
 class PhoneWithEars(FakePhone):
-    """It opens the chat as many times as it is told, by screen, when somebody calls him there."""
+    """It opens the chat as many times as it is told, by screen, when somebody calls him there. The log is that of a call."""
 
     def __init__(self, hears, log=''):
         super().__init__([])
@@ -452,9 +465,10 @@ class PhoneWithEars(FakePhone):
 
 
 class HisName(unittest.TestCase):
-    # Two lines of real phones: the first one of Android 13, where he did hear, and the other one of Android 16.
+    # Lines of real phones: of Android 13, of Android 14, that writes it in another way, and of Android 16.
     LATE = ('W android.hardware.audio@7.1-impl.ranchu: TinyalsaSource::read:143 pcm_read was late delivering frames, inserting '
             '15000 us of silence\n')
+    LATE_14 = LATE.replace('W android', 'D android').replace('pcm_read ', 'pcm_readi ').replace('15000', '16000')
     BROKEN = ("W android.hardware.audio@7.1-impl.ranchu: pcmRead:221 pcm_readi failed with 'cannot read/write stream data: I/O "
               "error' (-1)\n")
 
@@ -468,20 +482,18 @@ class HisName(unittest.TestCase):
                 for check in ('oye-boro', 'en-otra-pantalla')]
 
     def test_every_call_is_counted_on_both_screens(self):
-        self.assertEqual(self.called(4, 4), [(True, [4, 4]), (True, [4, 4])])
-        self.assertEqual(self.called(3, 4), [(True, [3, 4]), (True, [4, 4])])
-        self.assertEqual(self.called(1, 4), [(False, [1, 4]), (True, [4, 4])])  # one in four is not hearing his name
+        self.assertEqual(self.called(4, 4), [(True, [4, 4, 0]), (True, [4, 4, 0])])
 
-    def test_an_app_deaf_to_his_name_fails_on_every_android(self):
-        for log in ('', self.LATE*500):  # Android 11 and later say that the microphone is late, also when he does hear
-            self.assertEqual(self.called(0, 0, log), [(False, [0, 4]), (False, [0, 4])])
-            self.assertEqual(self.called(0, 4, log), [(False, [0, 4]), (True, [4, 4])])
+    def test_a_word_that_arrived_whole_and_was_not_answered_fails(self):
+        for log in ('', self.LATE*2, 'W AudioFlinger: RecordThread: buffer overflow\n'*500):  # there it is the app that is late
+            self.assertEqual(self.called(0, 0, log), [(False, [0, 4, 0]), (False, [0, 4, 0])])
+            self.assertEqual(self.called(3, 4, log), [(False, [3, 4, 0]), (True, [4, 4, 0])])
+        self.assertEqual(self.called(0, 4, language='en-US'), [(None, [0, 4, 0]), (True, [4, 4, 0])])  # not promised
 
-    def test_only_a_microphone_that_fails_or_another_language_is_an_excuse(self):
-        self.assertEqual(self.called(0, 0, self.BROKEN*500), [(None, None), (None, None)])
-        self.assertEqual(self.called(0, 0, language='en-US'), [(None, [0, 4]), (None, [0, 4])])
-        for language in ('es-CO', 'en-US'):  # and if he hears on the other screen it does work
-            self.assertEqual(self.called(0, 4, self.BROKEN*500, language), [(False, None), (True, [4, 4])])
+    def test_a_word_cut_by_the_emulator_proves_nothing_against_the_app(self):
+        for log in (self.LATE*26, self.LATE_14*26, self.BROKEN*90):
+            self.assertEqual(self.called(1, 4, log), [(True, [1, 4, 3]), (True, [4, 4, 0])])
+            self.assertEqual(self.called(0, 0, log), [(None, [0, 8, 8])]*2)  # said again, and still nothing is known
 
 
 class Table(unittest.TestCase):
@@ -517,11 +529,11 @@ class Table(unittest.TestCase):
 
     def test_it_says_on_how_many_phones_he_heard_his_name(self):
         phones = {name: {**self.result(oye_boro={'good': good, 'detail': ''}), 'calls': {'oye-boro': calls} if calls else {}}
-                  for name, good, calls in zip(matrix.DEVICES, (True, True, False, None), ([4, 4], [3, 4], [1, 4], None))}
+                  for name, good, calls in zip(matrix.DEVICES, (True, True, False, None), ([4, 4], [3, 4, 1], [1, 4, 0], [0, 8, 8]))}
         text, bad = matrix.table_text({'guide': 'Boro', 'devices': [*phones, 'android-16-normal']}, phones)
         self.assertEqual(bad, 2)  # the one that did not hear and the one that never reported
-        self.assertIn('en el mapa 8 de 12 veces, y bien en 2 de 5 teléfonos (1 mal, 2 sin comprobar); en Ciudades 0 de 0 '
-                      'veces, y bien en 4 de 5 teléfonos (0 mal, 1 sin comprobar)', text)
+        self.assertIn('en el mapa 8 de 20 veces (en 9 el emulador cortó la palabra), y bien en 2 de 5 teléfonos (1 mal, 2 sin '
+                      'comprobar); en Ciudades 0 de 0 veces, y bien en 4 de 5 teléfonos (0 mal, 1 sin comprobar)', text)
 
 
 if __name__ == '__main__':

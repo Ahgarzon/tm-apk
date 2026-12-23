@@ -207,8 +207,9 @@ def heard(made, results, check):
     rows = [results.get(name, {}) for name in made['devices']]
     good = [row.get('checks', {}).get(check, {}).get('good') for row in rows]
     calls = [row['calls'][check] for row in rows if check in row.get('calls', {})]
-    return (f'{sum(call[0] for call in calls)} de {sum(call[1] for call in calls)} veces, y bien en {good.count(True)} de '
-            f'{len(good)} teléfonos ({good.count(False)} mal, {good.count(None)} sin comprobar)')
+    answered, said, cut = (sum(call[part] for call in calls if part < len(call)) for part in range(3))
+    return (f'{answered} de {said} veces'+(f' (en {cut} el emulador cortó la palabra)' if cut else '')
+            + f', y bien en {good.count(True)} de {len(good)} teléfonos ({good.count(False)} mal, {good.count(None)} sin comprobar)')
 
 
 def table_text(made, results):

@@ -32,7 +32,8 @@ SPEAKING = re.compile('está hablando|is speaking|parle')
 BACK = ('Volver', 'Back', 'Retour')
 OLDER = ('Ver lo que hablamos antes', 'See our earlier conversation', 'Voir notre conversation précédente')
 ROUTE = ('Tu ruta en TourMaps', 'Your TourMaps route', 'Ton parcours TourMaps')  # the walk that he draws
-ENOUGH = 3  # answers to four calls by his name
+# What a busy emulator writes when it puts silence into what the microphone hears, and when it only gives an error.
+CUT = re.compile('late delivering frames|pcm_readi failed')
 PHONE_VOICE = re.compile('TTS dispatch|Synthesis request|NetworkSynthesizer')  # how Google's voices tell that they speak
 PLAYER = re.compile(r'NuPlayerDriver.*(?:created, clientPid\((\d+)|, \(1, 0, 0\), loop)')  # and Android, that an app plays a file
 LISTENING = ('Escuchando', 'Listening', 'Écoute')
@@ -133,7 +134,12 @@ def dress(phone, device, emulator):
         time.sleep(1)
     else:
         raise RuntimeError('This emulator does not let its storage be read')
-    for command in (f"setprop persist.sys.locale {device['language']}", 'setprop sys.boot_completed 0', 'stop'):
+    for command in (f"setprop persist.sys.locale {device['language']}",
+                    # The emulator comes with gestures from Android 13 on, and many visitors never leave the three buttons.
+                    # Told before the restart: a launcher that was already up goes on with a bar of the other height.
+                    'cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.'
+                    + ('threebutton' if device['buttons'] else 'gestural'),
+                    'setprop sys.boot_completed 0', 'stop'):
         phone.shell(command)
     time.sleep(3)
     phone.shell('start')
@@ -143,10 +149,7 @@ def dress(phone, device, emulator):
                     'settings put secure location_mode 3', 'settings put secure location_providers_allowed +gps',
                     'cmd location set-location-enabled true', f"settings put system font_scale {device['letters']}",
                     'cmd uimode night '+('yes' if device['dark'] else 'no'), 'settings put system accelerometer_rotation 0',
-                    'settings put system user_rotation 0',
-                    # The emulator comes with gestures from Android 13 on, and many visitors never leave the three buttons.
-                    'cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.'
-                    + ('threebutton' if device['buttons'] else 'gestural')):
+                    'settings put system user_rotation 0'):
         phone.shell(command)
     threading.Thread(target=stand_still, args=(phone,), daemon=True).start()
     print(f'Matrix: phone calm after {wait_until_calm(phone.adb, phone.env)} s.', flush=True)
@@ -448,26 +451,30 @@ def in_the_cities(visit):
 
 def answers_to_his_name(visit, check, go):
     """«Boro», said out loud once by each synthetic voice, always from the same screen. No question goes to the public
-    assistant."""
-    clock, took, heard = visit.phone.shell("date '+%m-%d %H:%M:%S.000'"), [], 0
-    for voice in VOICES:
+    assistant. A miss is of the app when the word reached it whole, and of the emulator when it was cut. Of 40 calls whose
+    sound was read inside the app, he answered to all the 16 whole ones, with two lines of CUT at the most, and to 13 of
+    the 24 others, with 26 or more. If all that is known is that they were cut, they are said again."""
+    took, heard, cut = [], 0, 0
+    for voice in (*VOICES, *VOICES):
+        if len(took) >= len(VOICES) and cut < len(took):
+            break
         go(visit)
+        since = visit.phone.shell("date '+%m-%d %H:%M:%S.000'")
         took.append(visit.sound.say(voice) or 'nada')
+        lines = len(CUT.findall(visit.phone.shell(f"logcat -d -b main -T '{since}'", timeout=120)))
         if visit.phone.until(visit.chat, 12):
             heard += 1
             if heard == 1:
                 visit.picture(check)
-    print(f'Matrix: he answered {heard} of {len(took)} times; seconds that the phone took to hear each voice: '
-          + ', '.join(took), flush=True)
-    # The microphone of the newest emulators gives an error instead of sound. The late readings of a busy one are not an
-    # excuse: they are also there when he does hear.
-    errors = visit.phone.shell(f"logcat -d -b main -T '{clock}'", timeout=120).count('pcm_readi failed')
-    if not heard and (errors > 20 or not any(re.match(r'\d', word) for word in took)):
-        return visit.told(check, None, 'el micrófono de este emulador no funciona')
-    visit.result['calls'][check] = [heard, len(took)]
+        elif lines > 5 or not re.match(r'\d', took[-1]):
+            cut += 1
+    print(f'Matrix: he answered {heard} of {len(took)} times, and the emulator had cut {cut} of the others; seconds that '
+          'the phone took to hear each voice: '+', '.join(took), flush=True)
+    visit.result['calls'][check] = [heard, len(took), cut]
     # The app only promises it in Spanish, because that is the language of the ear that Android has.
     missed = False if visit.device['language'].startswith('es') else None
-    return visit.told(check, heard >= ENOUGH or missed, f'{heard} de {len(took)} veces')
+    return visit.told(check, missed if heard+cut < len(took) else heard > 0 or None, f'{heard} de {len(took)} veces'
+                      + (f'; en {cut} el emulador cortó la palabra' if cut else ''))
 
 
 def call_by_name(visit):
@@ -480,11 +487,6 @@ def call_by_name(visit):
     for check, go in places.items():
         with visit.step(check):
             answers_to_his_name(visit, check, go)
-    checks = visit.result['checks']
-    if any(checks[place]['good'] for place in places):  # that phone does hear, so a miss is a miss
-        for place in places:
-            if checks[place]['good'] is None:
-                visit.told(place, False, checks[place]['detail']+', pero en la otra pantalla sí oyó')
 
 
 def turn(visit, sideways):
