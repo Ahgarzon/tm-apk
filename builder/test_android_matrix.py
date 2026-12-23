@@ -2,13 +2,16 @@ import array
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import tempfile
 import unittest
 from unittest.mock import patch
+import wave
 
 import android_matrix as matrix
 import android_matrix_phone as driver
+import android_matrix_sound as sound
 import native_qa
 from native_qa import Node, PACKAGE
 
@@ -232,10 +235,26 @@ class Checks(unittest.TestCase):
         self.assertEqual(driver.outside(CHAT, 800, 1800), [])
 
     def test_sound_is_told_from_silence(self):
-        with tempfile.TemporaryDirectory() as folder:
-            file = Path(folder) / 'sound'
-            file.write_bytes(array.array('h', [0]*16000+[3000, -3000]*8000).tobytes()+b'\0')
-            self.assertEqual(driver.loud(file), 1.0)
+        self.assertEqual(driver.loud(array.array('h', [0]*16000+[3000, -3000]*8000).tobytes()+b'\0'), 1.0)
+        self.assertEqual(driver.loud(b''), 0)
+
+    def test_the_messages_for_the_emulator_are_the_ones_of_its_door(self):
+        self.assertEqual(sound.FORMAT, b'\x08\x80\x7d\x18\x01')
+        packet = sound.field(1, sound.FORMAT) + sound.field(2, 1766466000000000) + sound.field(3, b'ab'*200)
+        self.assertEqual(sound.samples(packet), b'ab'*200)
+        self.assertEqual(sound.samples(sound.field(1, sound.FORMAT)), b'')
+
+    def test_the_phone_hears_a_quiet_room_and_then_a_whole_recording(self):
+        orders, said = queue.Queue(), []
+        room = sound.room(orders)
+        self.assertLess(max(map(abs, array.array('h', sound.samples(next(room))))), 10)
+        orders.put(str(driver.VOICES[0]))
+        with wave.open(orders.queue[0]) as file:
+            self.assertEqual((file.getframerate(), file.getnchannels(), file.getsampwidth()), (sound.RATE, 1, 2))
+            whole = file.readframes(file.getnframes())
+        while len(b''.join(said)) < len(whole):
+            said.append(sound.samples(next(room)))
+        self.assertEqual(b''.join(said), whole)
 
     def test_the_apologies_of_the_app_are_not_answers(self):
         for text in ('Boro no está disponible en este momento. Inténtalo en unos minutos',

@@ -1,6 +1,5 @@
 {
-  "apk_run": "51241624674",
+  "source_commit": "6f0552a2cfba93e6d800d5e865270c2f7c19a901",
   "guide": "Boro",
-  "question": false,
-  "devices": "android-15-letra-muy-grande android-16-normal android-14-grande-frances android-8-2gb"
+  "question": true
 }

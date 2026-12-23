@@ -22,6 +22,7 @@ from native_qa import (PACKAGE, Phone, asked, crash_labels, on_map, other_name, 
 
 ACTIVITY = PACKAGE + '/com.gopluss.tourmapsgo.MainActivity'
 OUT = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'android-matrix'  # the only folder that is uploaded
+VOICES = sorted(Path(__file__).parent.glob('android_matrix_boro*.wav'))  # four people who call him by his name
 PREFERENCES = f'/data/data/{PACKAGE}/shared_prefs/FlutterSharedPreferences.xml'
 LIST = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!'  # how the app's storage marks a list
 HISTORY = 'flutter.tourmaps.guest.history.v1'
@@ -61,58 +62,18 @@ def create(device, env):
     return env
 
 
-def start_sound(env):
-    """Two pretend cables: what the visitor says goes into the phone and what the phone says can be measured."""
-    try:
-        b.run('sound-packages', ['sudo', '-n', 'apt-get', 'update'], timeout=180)
-        b.run('sound-packages', ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends',
-                                 'pulseaudio', 'pulseaudio-utils'], timeout=180)
-        b.run('sound-server', ['pulseaudio', '--start', '--exit-idle-time=-1', '--log-level=debug',
-                               f"--log-target=newfile:{b.LOG / 'sound-server-debug.log'}"], env=env, timeout=30)
-        for cable in ('visitor', 'speaker'):
-            b.run('sound-cable', ['pactl', 'load-module', 'module-null-sink', 'sink_name='+cable], env=env, timeout=30)
-        b.run('sound-default', ['pactl', 'set-default-sink', 'speaker'], env=env, timeout=30)
-        b.run('sound-default', ['pactl', 'set-default-source', 'visitor.monitor'], env=env, timeout=30)
-        b.run('sound-cable', ['pactl', 'load-module', 'module-native-protocol-tcp', 'auth-ip-acl=127.0.0.1', 'port=4713'], env=env, timeout=30)
-        return True
-    except RuntimeError:
-        print('Matrix: this runner has no sound; listening and speaking are not measured here.', flush=True)
-        return False
-
-
-def turn_on(device, env, sound):
-    """The emulator, its adb and whether it is really connected to the cables: one without them blocks the
-    app that listens. It only says in its own log that it could not."""
-    adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
-    # Installing packages takes this permission away again, so it goes right before the emulator.
+def turn_on(device, env):
+    # Other steps of the runner take this permission away again, so it goes right before the emulator.
     b.run('ephemeral-kvm-permission', ['sudo', '-n', 'chmod', 'a+rw', '/dev/kvm'])
-    socket = 'unix:'+env.get('XDG_RUNTIME_DIR', '')+'/pulse/native'
-    ways = (('pa', {}), ('pa', {'PULSE_SERVER': socket, 'QEMU_PA_SERVER': socket}), ('pa', {'PULSE_SERVER': 'tcp:127.0.0.1:4713', 'QEMU_PA_SERVER': 'tcp:127.0.0.1:4713'}))
-    for number, (driver, extra) in enumerate((*(ways if sound else ()), (None, {}))):
-        log = b.LOG / f'emulator-{number}-{driver}.log'
-        emulator = subprocess.Popen(
-            [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-no-window',
-             '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-memory', str(device['memory']),
-             '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on',
-             *(['-audio', driver, '-allow-host-audio'] if driver else ['-no-audio'])],
-            env={**env, 'PULSE_LOG': '4', **extra}, stdout=log.open('ab'), stderr=subprocess.STDOUT)
-        try:
-            b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=80 if driver else 240)
-            if not driver or 'Could not init' not in log.read_text(errors='replace'):
-                print(f'Matrix: the emulator has sound with way {number}: {driver}.', flush=True)
-                break
-        except RuntimeError:
-            if not driver:
-                raise
-        print(f'Matrix: the emulator has no sound with way {number}: {driver}.', flush=True)
-        with contextlib.suppress(Exception):
-            b.run('sound-trial', ['bash', '-c', f'echo "== way {number}"; pactl list clients; pactl list short; '
-                  'P=$(pgrep -f qemu-system | head -1); grep -i "pulse\\|asound" /proc/$P/maps | awk \'{print $6}\' | sort -u; '
-                  'for t in /proc/$P/task/*; do echo "$(cat $t/comm) $(sudo cat $t/wchan)"; done | sort | uniq -c; '
-                  'ls -la /tmp/pulse*; tail -c 20000 /tmp/pulseverbose.log'], env=env, timeout=30)
-        turn_off(emulator, adb, env)
+    emulator = subprocess.Popen(
+        [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-grpc', '8554',
+         '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect',
+         '-memory', str(device['memory']), '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on'],
+        env=env, stdout=(b.LOG / 'emulator.log').open('ab'), stderr=subprocess.STDOUT)
+    adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
+    b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=240)
     wait_until_booted(adb, env, emulator, timeout=480)
-    return emulator, adb, bool(driver)
+    return emulator, adb
 
 
 def turn_off(emulator, adb, env):
@@ -123,6 +84,48 @@ def turn_off(emulator, adb, env):
     if emulator.poll() is None:
         emulator.kill()
         emulator.wait()
+
+
+class Sound:
+    """What the visitor says into the phone and what the phone plays."""
+
+    def __init__(self, env):
+        self.file = b.ROOT / 'speaker.raw'
+        b.run('sound-packages', [sys.executable, '-m', 'pip', 'install', '--quiet', '--no-deps', '--only-binary', ':all:',
+                                 '--require-hashes', '--target', b.ROOT / 'sound',
+                                 '-r', Path(__file__).with_name('android_matrix_sound.txt')], env=env, timeout=120)
+        self.process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).with_name('android_matrix_sound.py')), str(self.file)],
+            env={**env, 'PYTHONPATH': str(b.ROOT / 'sound')}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=(b.LOG / 'sound.log').open('ab'))
+
+    def say(self, recording):
+        self.process.stdin.write(f'{recording}\n'.encode())
+        self.process.stdin.flush()
+
+    def mark(self):
+        return self.file.stat().st_size if self.file.exists() else 0
+
+    def loud_since(self, mark):
+        return loud(self.file.read_bytes()[mark:]) if self.file.exists() else 0
+
+
+def start_sound(phone):
+    """The sound, only if a recorder of the phone itself hears the visitor. Otherwise nothing that depends on it is told."""
+    try:
+        sound = Sound(phone.env)
+        with subprocess.Popen([*phone.adb, 'shell', 'tinycap /data/local/tmp/ear.wav -D 0 -d 0 -c 1 -r 16000 -b 16'],
+                              env=phone.env, stdout=(b.LOG / 'sound-ear.log').open('ab'), stderr=subprocess.STDOUT):
+            time.sleep(3)
+            sound.say(VOICES[-1])
+            time.sleep(6)
+            phone.shell('pkill -INT tinycap || kill -2 $(pidof tinycap)')
+        heard = loud(phone.ask('exec-out', 'cat', '/data/local/tmp/ear.wav')[44:])
+    except (RuntimeError, OSError) as error:
+        sound, heard = None, 0
+        (b.LOG / 'sound-problem.log').write_text(repr(error))
+    print(f'Matrix: the microphone of this phone heard {heard} s of a voice.', flush=True)
+    return sound
 
 
 def dress(phone, device, emulator):
@@ -274,28 +277,11 @@ def installed(visit):
     return [match[1].strip() for match in found]
 
 
-def loud(file):
+def loud(recording):
     """Seconds with sound in a recording of 16000 samples per second."""
-    samples = array.array('h', file.read_bytes()[:-1 if file.stat().st_size % 2 else None])
+    samples = array.array('h', recording[:len(recording)//2*2])
     blocks = [samples[i:i+1600] for i in range(0, len(samples), 1600)]
     return round(sum(max(map(abs, block), default=0) > 500 for block in blocks)/10, 1)
-
-
-@contextlib.contextmanager
-def recorder(visit):
-    """What comes out of the phone's speaker while something happens."""
-    file = b.ROOT / 'speaker.raw'
-    if not visit.sound:
-        yield file
-        return
-    with file.open('wb') as stream:
-        ear = subprocess.Popen(['parec', '--device=speaker.monitor', '--rate=16000', '--channels=1', '--format=s16le'],
-                               stdout=stream, stderr=subprocess.DEVNULL, env=visit.phone.env)
-        try:
-            yield file
-        finally:
-            ear.terminate()
-            ear.wait(timeout=10)
 
 
 def write(visit, question):
@@ -334,29 +320,29 @@ def ask_guide(visit):
     if not visit.plan['question']:
         visit.told('responde', None, 'sin pregunta en esta prueba')
         return
-    with recorder(visit) as sound:
-        phone.tap(button)
-        begun = time.monotonic()
+    mark = visit.sound.mark() if visit.sound else 0
+    phone.tap(button)
+    begun = time.monotonic()
 
-        def answer(nodes):
-            ready = next((node for node in nodes if node.label.split('\n')[0] in SEND), None)
-            said = [node.label for node in nodes if node.package == PACKAGE and node.label not in before
-                    and question not in node.label and len(node.label) >= 25]
-            return max(said, key=len) if ready and ready.enabled and said else None
-        time.sleep(2)
-        said = phone.until(answer, 150)
-        seconds = round(time.monotonic()-begun)
-        visit.picture('respuesta')
-        if not said:
-            raise RuntimeError('No answer in 150 seconds')
-        visit.result['answer'], visit.result['seconds'] = said[:300], seconds
-        speaking = phone.until(lambda nodes: any(SPEAKING.search(node.label) for node in nodes), 20)
-        if speaking:
-            visit.picture('hablando')
-            time.sleep(8)
+    def answer(nodes):
+        ready = next((node for node in nodes if node.label.split('\n')[0] in SEND), None)
+        said = [node.label for node in nodes if node.package == PACKAGE and node.label not in before
+                and question not in node.label and len(node.label) >= 25]
+        return max(said, key=len) if ready and ready.enabled and said else None
+    time.sleep(2)
+    said = phone.until(answer, 150)
+    seconds = round(time.monotonic()-begun)
+    visit.picture('respuesta')
+    if not said:
+        raise RuntimeError('No answer in 150 seconds')
+    visit.result['answer'], visit.result['seconds'] = said[:300], seconds
+    speaking = phone.until(lambda nodes: any(SPEAKING.search(node.label) for node in nodes), 20)
+    if speaking:
+        visit.picture('hablando')
+        time.sleep(8)
     problem = PROBLEM.search(said)
     visit.told('responde', not problem, f'{seconds} s' if not problem else 'aviso: '+said[:120])
-    heard = loud(sound) if visit.sound else 0
+    heard = visit.sound.loud_since(mark) if visit.sound else 0
     visit.told('habla', bool(speaking) and (heard > 1 or not visit.sound) or (None if problem else False),
                f'{heard} s de sonido' if visit.sound else 'sin medir el sonido')
 
@@ -381,8 +367,8 @@ def answers_to_his_name(visit, check):
     """«Boro», said out loud by up to four recorded people. No question goes to the public assistant."""
     # The app only promises it in Spanish, because that is the language of the ear that Android has.
     missed = False if visit.device['language'].startswith('es') else None
-    for number, voice in enumerate(sorted(Path(__file__).parent.glob('android_matrix_boro*.wav')), 1):
-        subprocess.run(['paplay', '--device=visitor', str(voice)], env=visit.phone.env, capture_output=True, timeout=30)
+    for number, voice in enumerate(VOICES, 1):
+        visit.sound.say(voice)
         if visit.phone.until(visit.chat, 12):
             visit.picture(check)
             return visit.told(check, True, f'a la {number}.ª vez')
@@ -635,21 +621,27 @@ def main():
     env.update(JAVA_HOME=os.environ['JAVA_HOME_17_X64'], ANDROID_USER_HOME=str(b.ROOT / '.android'))
     env['PATH'] = env['JAVA_HOME']+'/bin:'+env['PATH']
     env = create(device, env)
-    sound = start_sound(env)
-    emulator, adb, sound = turn_on(device, env, sound)
+    emulator, adb = turn_on(device, env)
     phone = Phone(adb, env, screen_reader(env, b.ROOT), device['accept'])
-    visit = Visit(phone, name, device, plan, sound)
+    visit = Visit(phone, name, device, plan, None)
     try:
         dress(phone, device, emulator)
+        visit.sound = start_sound(phone)
         print('Matrix: phone ready.', flush=True)
         first_visit(visit, apks['candidate'])
         update(visit, apks['public'], apks['candidate'])
+        if name.startswith('android-15'):  # trial of the check that the public road makes
+            phone.shell('pm clear '+PACKAGE)
+            visit.launch()
+            b.guide_present(phone.adb, env, ACTIVITY, 'store')
     finally:
         with contextlib.suppress(RuntimeError, subprocess.TimeoutExpired):
             health(visit)
         visit.told('un-solo-nombre', not visit.result['notes'], '; '.join(sorted(set(visit.result['notes'])))[:400])
         (OUT / 'result.json').write_text(json.dumps(visit.result, ensure_ascii=False, indent=1), encoding='utf-8')
         phone.close()
+        if visit.sound:
+            visit.sound.process.kill()
         turn_off(emulator, adb, env)
 
 
