@@ -23,12 +23,13 @@ on:
         required: true
         type: string
       runner:
-        description: Free Mac image. macos-26 (Xcode 26.6) has the capacity; xcode-27 is a beta image
+        description: Free Mac image. macos-26 is the fast one; macos-26-intel has the same Xcode 26.6, slower, for when GitHub has no other left
         required: false
         default: macos-26
         type: choice
         options:
           - macos-26
+          - macos-26-intel
           - xcode-27
 permissions:
   contents: write
@@ -40,9 +41,9 @@ jobs:
       group: tourmaps-ios-store-archive
       cancel-in-progress: false
     runs-on: ${{ inputs.runner }}
-    # The free 3-core Mac compiles Firebase twice (simulator tests, then the
-    # App Store archive): far slower than a paid M2. The script stops itself
-    # first, so its sealed log always survives.
+    # The free Mac compiles Firebase twice (simulator tests, then the App Store
+    # archive): far slower than a paid M2, and an Intel one slower still. The
+    # script stops itself first, so its sealed log always survives.
     timeout-minutes: 340
     steps:
       - name: Read only the reviewed public builder at this workflow revision

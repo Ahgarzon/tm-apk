@@ -20,7 +20,7 @@ class IosArchive(unittest.TestCase):
         self.assertIn('runs-on: ${{ inputs.runner }}\n', FLOW)
         # Only standard images: larger runners are billed even in public repositories.
         options = re.search(r'options:\n((?:          - .*\n)+)', FLOW)[1]
-        self.assertEqual(re.findall(r'- (\S+)', options), ['macos-26', 'xcode-27'])
+        self.assertEqual(re.findall(r'- (\S+)', options), ['macos-26', 'macos-26-intel', 'xcode-27'])
         self.assertIn('default: macos-26', FLOW)
 
     def test_inputs_reach_the_shell_only_as_environment(self):
@@ -47,6 +47,17 @@ class IosArchive(unittest.TestCase):
         self.assertNotIn('set -x', SCRIPT)
         self.assertIn('BEGIN CERTIFICATE', (ROOT / 'builder/ios_recipient.pem').read_text())
         self.assertNotIn('PRIVATE KEY', (ROOT / 'builder/ios_recipient.pem').read_text())
+
+    def test_both_kinds_of_mac_use_a_checked_flutter_and_no_path_of_the_other(self):
+        machines = re.search(r'case "\$\(uname -m\)" in\n(.*?)esac', SCRIPT, re.S)[1]
+        self.assertEqual(re.findall(r'^  (\w+)\) brew=(\S+) chip=(\S+) flutter_zip=(\S+)$', machines, re.M), [
+            ('arm64', '/opt/homebrew', 'arm64', 'flutter_macos_arm64_3.47.5-stable.zip'),
+            ('x86_64', '/usr/local', 'x64', 'flutter_macos_3.47.5-stable.zip')])
+        self.assertEqual(len(set(re.findall(r'flutter_sha=([0-9a-f]{64}) ;;', machines))), 2)
+        rest = SCRIPT.replace(machines, '')
+        self.assertIn('echo "$flutter_sha  $work/flutter.zip" | shasum -a 256 -c -', rest)
+        for only in ('arm64', 'x64', '/opt/homebrew', '/usr/local'):
+            self.assertNotIn(only, rest)
 
     def test_does_not_upload_to_apple(self):
         for word in ('altool', 'app-store-connect', 'APP_STORE_CONNECT'):
