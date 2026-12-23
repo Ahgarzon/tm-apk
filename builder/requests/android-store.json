@@ -1,10 +1,8 @@
 {
-  "note": "The whole page of cities, now that the server has their photographs, and the greeting on the tablet.",
+  "note": "The map of the phone once more, with the story of the park playing and the whole logo.",
   "apk_run": "51315661779",
   "questions": false,
   "visits": [
-    {"device": "telefono", "part": "lugares", "steps": ["ciudades"]},
-    {"device": "tableta", "part": "lugares", "steps": ["ciudades"]},
-    {"device": "tableta", "part": "chat", "steps": ["saludo"]}
+    {"device": "telefono", "part": "mapa", "steps": ["mapa-con-historia"]}
   ]
 }

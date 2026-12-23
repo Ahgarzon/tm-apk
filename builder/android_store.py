@@ -344,7 +344,7 @@ def map_with_story(visit):
     for number in (1, 2):
         visit.zoom()
         time.sleep(8)  # the streets arrive later than the places
-        visit.burst(f'mapa-con-historia-{number}', 18 if number == 1 else 12, .3)
+        visit.burst(f'mapa-con-historia-{number}', 28 if number == 1 else 12, .3)  # the logo needs a minute to go round
 
 
 def menu(visit):
