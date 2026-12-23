@@ -17,10 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Two kinds of Mac with an Apple chip: the first that is free does the work.
+        # Macs with an Apple chip: macos-15 has Xcode 26.3 and xcode-27 has 27.2.
         include:
           - {mac: macos-15, xcode: '26.3'}
-          - {mac: xcode-27, xcode: '27.2'}
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 150
     env:
