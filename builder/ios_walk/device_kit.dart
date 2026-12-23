@@ -231,6 +231,9 @@ class Outside {
 
   bool get _there => File('${folder.path}/outside').existsSync();
 
+  /// This Mac needs a minute or more for a picture.
+  late final bool slow = _there && File('${folder.path}/outside').readAsStringSync() == 'slow';
+
   /// Whether it did it.
   Future<bool> ask(String what, [String name = '']) async {
     if (!_there) return false;
@@ -238,7 +241,7 @@ class Outside {
     await File('$file.part').writeAsString(jsonEncode({'do': what, 'name': name}), flush: true);
     await File('$file.part').rename('$file.ask');
     final done = File('$file.done'), clock = Stopwatch()..start();
-    while (clock.elapsed.inSeconds < 120) {
+    while (clock.elapsed.inSeconds < (slow ? 300 : 120)) {
       await Future<void>.delayed(const Duration(milliseconds: 60));
       if (done.existsSync()) return done.readAsStringSync().trim() == 'yes';
     }
@@ -324,10 +327,16 @@ class Walk {
   /// Something measured in this step.
   void note(String name, Object? value) => _notes[name] = value;
 
-  Future<bool> picture(String name) async {
-    final before = scene();
+  /// A slow Mac takes it sooner if the app does not draw meanwhile. [moving]
+  /// is for the picture of something that is being measured.
+  Future<bool> picture(String name, {bool moving = false}) async {
+    final before = scene(), clock = Stopwatch()..start();
+    WalkBinding.still = outside.slow && !moving;
     final taken = await outside.ask('picture', name);
-    _pictures.add({'name': name, 'taken': taken, 'before': before, 'after': scene()});
+    WalkBinding.still = false;
+    SchedulerBinding.instance.scheduleFrame();
+    _pictures.add({'name': name, 'taken': taken, 'seconds': clock.elapsedMilliseconds / 1000,
+      'before': before, 'after': scene()});
     return taken;
   }
 
@@ -377,7 +386,7 @@ class Walk {
         }
         if (!shown && clock.elapsedMilliseconds > 1500) {
           shown = true;
-          unawaited(picture(name));
+          unawaited(picture(name, moving: true));
         }
         await pause(.03);
       }
@@ -436,6 +445,14 @@ class Walk {
 
 /// The app's way to the phone, with somebody who watches the microphone.
 class WalkBinding extends WidgetsFlutterBinding {
+  /// While it is true nothing new is drawn.
+  static bool still = false;
+
+  @override
+  void scheduleFrame() {
+    if (!still) super.scheduleFrame();
+  }
+
   @override
   BinaryMessenger createBinaryMessenger() => Ear._(super.createBinaryMessenger());
 }

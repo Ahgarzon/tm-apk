@@ -62,7 +62,8 @@ MACS = {
     'xcode-27': ('27.2', {
         'large': ('iPhone 18 Pro Max', '27.2'), 'tablet': ('iPad Pro 13-inch (M5)', '27.2')}),
 }
-MACS['macos-26-intel'] = MACS['macos-26']  # slower, but free when the others are all taken
+# Free when the others are all taken, but it draws by itself: its iPad is the one with fewer points.
+MACS['macos-26-intel'] = ('26.6', {**MACS['macos-26'][1], 'tablet': ('iPad mini (A17 Pro)', '26.5')})
 STORE = 'store-checks'
 HEARING = 'hearing'
 CALLS = {  # the language that the app asks for, and how a visitor calls him
@@ -73,8 +74,10 @@ CALLS = {  # the language that the app asks for, and how a visitor calls him
 NOT_PEOPLE = {'Albert', 'Bad News', 'Bahh', 'Bells', 'Boing', 'Bubbles', 'Cellos', 'Good News', 'Jester', 'Organ', 'Superstar',
               'Trinoids', 'Whisper', 'Wobble', 'Zarvox'}
 CLOSED = 'THE APP CLOSED BY ITSELF'
+# An Intel Mac needs a minute or more for each picture, and a video never ends there.
+SLOW = platform.machine() == 'x86_64'
 # For each phone; the job allows more, so a stuck walk still leaves its pictures.
-WALK_LIMIT = (45 if platform.machine() == 'x86_64' else 20) * 60
+WALK_LIMIT = (115 if SLOW else 20) * 60
 
 BUILDER = Path(__file__).resolve().parent
 WORK = Path(os.environ.get('RUNNER_TEMP') or tempfile.gettempdir()) / 'ios-simulators'
@@ -389,7 +392,7 @@ class Phone:
             print('NOTE: the position of this phone stays still')
         self.folder = Path(simctl('get_app_container', self.id, BUNDLE, 'data').strip()) / 'Documents/walk'
         self.folder.mkdir(parents=True)
-        (self.folder / 'outside').touch()
+        (self.folder / 'outside').write_text('slow' if SLOW else '')
 
     def launch(self):
         """Opens the app, or brings it back if it was open."""
@@ -404,6 +407,8 @@ class Phone:
         if what == 'picture':
             simctl('io', self.id, 'screenshot', '--type=jpeg', self.private / f'{name}.jpg')
         elif what == 'record':
+            if SLOW:
+                return False
             self.recording = subprocess.Popen(
                 ['xcrun', 'simctl', 'io', self.id, 'recordVideo', '--codec=h264', '--force', str(self.private / f'{name}.mov')],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -412,7 +417,11 @@ class Phone:
             # The one that records is a child of the one we started: told alone,
             # the parent leaves and the child goes on until the phone is off.
             os.killpg(self.recording.pid, signal.SIGINT)
-            self.recording.wait(30)
+            try:
+                self.recording.wait(30)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.recording.pid, signal.SIGKILL)
+                return False
         elif what == 'leave':
             simctl('launch', self.id, 'com.apple.Preferences')
             time.sleep(4)
@@ -486,8 +495,8 @@ def walk_on(name, kind, system):
     if problem == CLOSED and not crash_report(phone.process, phone.private):
         print('NOTE: this Mac wrote no report of the closing')
     if phone:
-        quiet(f'{name}/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '30m', '--style', 'compact',
-              '--predicate', 'process == "Runner"', limit=120)
+        quiet(f'{name}/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', f'{WALK_LIMIT // 60 + 10}m',
+              '--style', 'compact', '--predicate', 'process == "Runner"', limit=300)
         quiet('simctl', 'xcrun', 'simctl', 'shutdown', phone.id, limit=120)
     lines, code = summary(report, problem)
     print(*lines, sep='\n')
