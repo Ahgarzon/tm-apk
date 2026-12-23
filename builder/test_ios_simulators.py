@@ -182,8 +182,9 @@ class Result(unittest.TestCase):
             (folder / 'sound.pcm').write_bytes(array.array('h', [0] * 16000 + [9000, -9000] * 8000 + [0] * 16000).tobytes())
             loud, half, quiet = (simulators.heard(folder, *x) for x in ((1001, 1002), (1000.5, 1001.5), (1002, 1003)))
         self.assertEqual((loud, half, quiet), (1, .5, 0))
-        for share, code in ((loud, 0), (quiet, 1), (None, 0)):
-            self.assertEqual(simulators.summary({**REPORT, 'steps': [{**STEP, 'heard': share}]})[1], code)
+        for share, code, note in ((loud, 0, 0), (quiet, 1, 0), (None, 0, 1)):
+            lines, result = simulators.summary({**REPORT, 'steps': [{**STEP, 'heard': share}]})
+            self.assertEqual((result, sum('did not record the sound' in x for x in lines)), (code, note))
 
     def test_the_public_log_has_no_words_of_the_app(self):
         report = {**REPORT, 'steps': [{**STEP, 'ok': False, 'problem': 'private words'}],

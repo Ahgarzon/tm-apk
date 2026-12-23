@@ -491,8 +491,6 @@ def walk_on(name, kind, system):
         # The next phone has its own walk. Only our own words may reach a public log.
         problem = problem or (str(error) if type(error) is RuntimeError else type(error).__name__)
     if ear:
-        if ear.poll() is not None:
-            print('NOTE: the sound of this phone was not recorded')
         ear.send_signal(signal.SIGINT)
         ear.wait(30)
     if problem == CLOSED and not crash_report(phone.process, phone.private):
@@ -547,6 +545,8 @@ def summary(report, problem=None, private=False):
             if private:
                 lines.append('      ' + step['problem'])
     lines.append(f'{sum(x["taken"] for x in report["pictures"])} of {len(report["pictures"])} pictures')
+    if any('heard' in step and step['heard'] is None for step in report['steps']):
+        lines.append('NOTE: this Mac did not record the sound of this phone: nobody has heard it')
     if report.get('collisions'):
         bad.append(f'the app opens the microphone twice at once ({report["collisions"]} times); without this walk it would close by itself')
     for error in report['errors']:
