@@ -1,0 +1,37 @@
+name: Boro phrases
+on:
+  push:
+    branches: ['claude/boro-frases-*']
+permissions:
+  contents: read
+jobs:
+  say:
+    if: github.actor_id == '114458437' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MODEL: https://huggingface.co/Supertone/supertonic-3/resolve/724fb5abbf5502583fb520898d45929e62f02c0b
+    steps:
+      - name: Get this revision
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$REVISION"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Get the published model, exactly the files that were reviewed
+        run: |
+          set -euo pipefail
+          mkdir -p model/onnx model/voice_styles
+          while read -r _ name; do curl -fsSL --retry 3 -o "model/$name" "$MODEL/$name"; done < model.sha256
+          cd model && sha256sum --check --strict ../model.sha256
+      - run: python3 -m venv venv && venv/bin/pip install --quiet --only-binary=:all: onnxruntime==1.32.0 numpy==2.5.5
+      - run: venv/bin/python say.py model voz.npz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voz
+          path: voz.npz
+          retention-days: 3
+          if-no-files-found: error
