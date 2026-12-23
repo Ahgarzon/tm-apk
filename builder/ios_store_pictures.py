@@ -33,7 +33,7 @@ import time
 
 import ios_simulators as base
 
-BRANCH = 'claude/boro-publico-tienda-iphone'
+BRANCH = 'claude/boro-publico-tienda-iphone-puente'
 WALK = 'integration_test/store_walk_test.dart'
 RUNNER = 'build/ios/iphonesimulator/Runner.app'
 STATE = base.WORK / 'store.json'

@@ -112,7 +112,7 @@ class _StoreTour {
       await walk.shoot('menu', times: 1, logo: true);
       await walk.tap(find.byIcon(Icons.menu_rounded));
     });
-    await walk.step('boro-respuesta', () => _answer('boro-respuesta', '¿Qué es la Torre del Reloj?', 'es'));
+    await walk.step('boro-respuesta', () => _answer('boro-respuesta', '¿Qué es el Puente del Humilladero?', 'es'));
     await walk.step('boro-cerca', () => _answer('boro-cerca', '¿Qué puedo visitar cerca de mí?', 'es'));
     await walk.step('ruta', _route);
     await walk.step('semana-santa-dia', _day);

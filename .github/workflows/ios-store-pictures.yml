@@ -5,7 +5,7 @@ on:
   push:
     # A new start asks for new Macs. Any other commit of this branch is picked up
     # by the Macs that are already working.
-    branches: ['claude/boro-publico-tienda-iphone']
+    branches: ['claude/boro-publico-tienda-iphone-puente']
     paths: ['builder/requests/ios-store-pictures-start.json']
 permissions:
   contents: read

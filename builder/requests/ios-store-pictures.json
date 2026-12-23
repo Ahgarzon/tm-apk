@@ -4,24 +4,14 @@
     "macos-15": [
       "iphone",
       "ipad"
-    ],
-    "xcode-27": [
-      "iphone",
-      "ipad"
     ]
   },
   "screens": [
-    "boro-saludo",
-    "categoria",
-    "menu",
-    "semana-santa-mapa",
-    "mi-plan",
-    "descargar"
+    "boro-respuesta"
   ],
   "questions": {
-    "macos-15": 0,
-    "xcode-27": 0
+    "macos-15": 1
   },
-  "wait": 25,
-  "finish": true
+  "wait": 1,
+  "finish": false
 }
