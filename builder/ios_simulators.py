@@ -585,6 +585,7 @@ def waits(kind, system):
         simctl('launch', f'--stdout={log}', f'--stderr={log}', phone.id, bundle)
         while '"leave"' not in log.read_text(encoding='utf-8', errors='replace'):
             if time.monotonic() - started > 5 * 60:
+                quiet(f'{LISTENER}/stuck', 'sample', 'Listener', '3', '-mayDie', limit=60)  # what it is waiting for
                 raise RuntimeError('The listener did not finish')
             time.sleep(1)
         before = len(told(log))

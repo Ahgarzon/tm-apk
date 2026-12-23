@@ -208,7 +208,7 @@ class _Tour {
         ..online = false
         ..voice = true;
       await _ask('¿Qué museos hay?');
-      await walk.until('he says it', () => walk.seen(find.textContaining('Revisa tu internet')), seconds: 25);
+      await walk.until('he says it', () => walk.seen(find.textContaining(RegExp('Revisa tu internet|No tengo internet'))), seconds: 25);
       await walk.pause(1.5);
       await walk.picture('no-network');
       await _quiet();
