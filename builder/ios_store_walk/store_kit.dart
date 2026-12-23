@@ -285,8 +285,14 @@ class Walk {
 
   Future<void> until(String what, bool Function() ready, {int seconds = 20}) async {
     final clock = Stopwatch()..start();
-    while (!ready()) {
-      if (clock.elapsed.inSeconds >= seconds) throw StateError('did not happen: $what');
+    Object? why;
+    while (true) {
+      try {
+        if (WidgetsBinding.instance.rootElement != null && ready()) return;
+      } catch (error) {
+        why = error; // a screen that is just coming or leaving
+      }
+      if (clock.elapsed.inSeconds >= seconds) throw StateError('did not happen: $what${why == null ? '' : ' ($why)'}');
       await pause(.05);
     }
   }
