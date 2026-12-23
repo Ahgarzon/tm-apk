@@ -561,9 +561,7 @@ def told(log):
     return [json.loads(x) for x in log.read_text(encoding='utf-8', errors='replace').splitlines() if x.startswith('{"at":')]
 
 
-VARIANTS = {'old': '[.defaultToSpeaker, .allowBluetooth]', 'new': '[.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]',
-            'mix': '[.defaultToSpeaker, .allowBluetooth, .mixWithOthers]', 'a2dp': '[.defaultToSpeaker, .allowBluetoothA2DP]',
-            'speaker': '[.defaultToSpeaker]', 'both': '[.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]'}
+VARIANTS = {'old': '[.defaultToSpeaker, .allowBluetooth]', 'new': '[.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]'}
 
 
 def waits(kind, system):
@@ -603,13 +601,13 @@ def waits(kind, system):
             log = phone.private / f'{name}-{turn}.log'
             started = time.monotonic()
             simctl('launch', f'--stdout={log}', f'--stderr={log}', phone.id, f'com.tourmapsgo.{name}')
-            while '"leave"' not in log.read_text(encoding='utf-8', errors='replace') and time.monotonic() - started < 60:
+            while '"leave"' not in log.read_text(encoding='utf-8', errors='replace') and time.monotonic() - started < 120:
                 time.sleep(.5)
             simctl('terminate', phone.id, f'com.tourmapsgo.{name}')
             time.sleep(1)
     ear.send_signal(signal.SIGINT)
     ear.wait(30)
-    quiet('listener/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '12m', '--style', 'compact',
+    quiet('listener/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '14m', '--style', 'compact',
           '--predicate', 'subsystem == "com.apple.coreaudio" or subsystem == "com.apple.avfaudio" or subsystem == "com.apple.coremedia"', limit=300)
     for name in VARIANTS:
         for turn in range(4):

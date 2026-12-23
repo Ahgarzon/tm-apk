@@ -45,7 +45,7 @@ final class Messenger: FlutterBinaryMessenger {}
         }
         ask("configure", ["locale": "es-CO", "wakeOnly": true])
         await waits()
-        await rest(1)
+        await rest(36)
         await guide.seek(to: .zero)
         guide.playImmediately(atRate: 1)
         await rest(1)
