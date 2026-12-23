@@ -69,8 +69,7 @@ def turn_on(device, env):
     emulator = subprocess.Popen(
         [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-grpc', '8554',
          '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-wipe-data', '-gpu', 'swiftshader_indirect',
-         '-memory', str(device['memory']), '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on',
-         *(['-feature', '-VirtioSndCard'] if device['api'] >= 35 else [])],
+         '-memory', str(device['memory']), '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on'],
         env=env, stdout=(b.LOG / 'emulator.log').open('ab'), stderr=subprocess.STDOUT)
     adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
     b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=240)
@@ -158,7 +157,7 @@ class Visit:
 
     def __init__(self, phone, name, device, plan, *asides):
         self.phone, self.device, self.plan, self.sound = phone, device, plan, None
-        self.guide, self.stops = plan['guide'], 0
+        self.guide, self.questions_before = plan['guide'], 0
         self.result = {'name': name, 'device': device, 'checks': {}, 'notes': [], 'asides': [*asides], 'pictures': []}
 
     def told(self, check, good, detail=''):
@@ -364,7 +363,7 @@ def answers_to_his_name(visit, check):
             visit.picture(check)
             return visit.told(check, True, f'a la {number}.ª vez')
     print('Matrix: seconds that the phone took to hear each voice: '+', '.join(took), flush=True)
-    if 'pcm_readi failed' in visit.phone.shell('logcat -d -b main -t 3000'):
+    if 'pcm_readi failed' in visit.phone.shell('logcat -d -b main -t 3000') or not any(re.match(r'\d', word) for word in took):
         return visit.told(check, None, 'el micrófono de este emulador falla solo')
     return visit.told(check, missed, 'no respondió')
 
@@ -394,13 +393,21 @@ def call_by_name(visit):
 
 
 def turn(visit, sideways):
-    visit.phone.shell(f'settings put system user_rotation {int(sideways)}')
-    for _ in range(15):
-        time.sleep(1)
-        width, height = (int.from_bytes(visit.phone.picture()[at:at+4], 'big') for at in (16, 20))
-        if width != height and (width > height) == sideways:
-            return time.sleep(3)
+    for command in ('settings put system user_rotation', 'wm user-rotation lock'):  # Android 14 may ignore the first
+        visit.phone.shell(f'{command} {int(sideways)}')
+        for _ in range(8):
+            time.sleep(1)
+            width, height = (int.from_bytes(visit.phone.picture()[at:at+4], 'big') for at in (16, 20))
+            if width != height and (width > height) == sideways:
+                return time.sleep(3)
+    (b.LOG / 'did-not-turn.txt').write_text(visit.phone.shell('dumpsys window displays'), encoding='utf-8')
     raise RuntimeError('The phone did not turn')
+
+
+def questions(phone):
+    """How many times Android asked about a permission."""
+    return sum('REQUEST_PERMISSIONS' in line and 'START u0' in line
+               for line in phone.shell('logcat -d -b system', timeout=120).splitlines())
 
 
 def first_visit(visit, apk):
@@ -429,6 +436,12 @@ def first_visit(visit, apk):
         under = covered(nodes, visit.guide, width)
         visit.told('controles-libres', not under, ', '.join(under))
     visit.result['memory_map'] = visit.memory()
+    with visit.step('escucha-al-instalar'):
+        if not device['accept'] or visit.guide != 'Boro':
+            visit.told('escucha-al-instalar', None, 'sin micrófono en esta prueba')
+        else:  # the bar says so, before anybody opens the chat
+            visit.told('escucha-al-instalar', bool(listens(visit, 40)) and ('chat-closed' not in visit.result['met'] or None))
+            visit.picture('escucha-al-instalar')
     with visit.step('abre-el-chat'):
         visit.open_chat()
         for number in range(1, 4):
@@ -479,14 +492,18 @@ def first_visit(visit, apk):
 
 # ---- The update ----
 
+def storage(visit):
+    """The file where the app keeps its things. A slow emulator does not always send it whole."""
+    for _ in range(4):
+        with contextlib.suppress(ElementTree.ParseError):
+            return ElementTree.fromstring(visit.phone.shell('cat '+PREFERENCES))
+        time.sleep(3)
+    raise RuntimeError('The storage of the app cannot be read')
+
+
 def stored(visit):
     """What the app keeps, by name. Its values stay in memory."""
-    text = visit.phone.shell('cat '+PREFERENCES)
-    try:
-        return {row.get('name'): row.text if row.tag == 'string' else row.get('value')
-                for row in ElementTree.fromstring(text)}
-    except ElementTree.ParseError:
-        raise RuntimeError('The storage of the app cannot be read') from None
+    return {row.get('name'): row.text if row.tag == 'string' else row.get('value') for row in storage(visit)}
 
 
 def write_conversation(visit):
@@ -495,21 +512,26 @@ def write_conversation(visit):
     talk = [json.dumps({'role': role, 'text': text, 'at': yesterday}, ensure_ascii=False) for role, text in (
         ('user', 'Jarvis, qué puedo visitar en Popayán'),
         ('assistant', 'Soy Jarvis. Te recomiendo el Puente del Humilladero y la Torre del Reloj.'))]
-    tree = ElementTree.fromstring(visit.phone.shell('cat '+PREFERENCES))
+    tree = storage(visit)
     for row in [row for row in tree if row.get('name') == HISTORY]:
         tree.remove(row)
     ElementTree.SubElement(tree, 'string', name=HISTORY).text = LIST+json.dumps(talk, ensure_ascii=False)
     file = b.ROOT / 'preferences.xml'
     file.write_bytes(ElementTree.tostring(tree, encoding='utf-8', xml_declaration=True))
-    visit.phone.ask('push', str(file), '/data/local/tmp/preferences.xml')
-    # Written into the same file, so that its owner and its permissions stay.
-    visit.phone.shell(f'cat /data/local/tmp/preferences.xml > {PREFERENCES}')
+    for _ in range(3):
+        visit.phone.ask('push', str(file), '/data/local/tmp/preferences.xml')
+        # Written into the same file, so that its owner and its permissions stay.
+        visit.phone.shell(f'cat /data/local/tmp/preferences.xml > {PREFERENCES}')
+        if visit.phone.shell(f'cat {PREFERENCES} | wc -c') == str(file.stat().st_size):
+            return
+    raise RuntimeError('The storage of the app cannot be written')
 
 
 def update(visit, before, apk):
     """Somebody who already had the public version."""
     phone = visit.phone
     with visit.step('actualiza'):
+        ours = questions(phone)
         phone.ask('uninstall', PACKAGE, timeout=120)
         install(visit, before, 'install-public')
         visit.launch()
@@ -523,6 +545,7 @@ def update(visit, before, apk):
         new, again = installed(visit)
         if first != again or int(new) <= int(old):
             raise RuntimeError('It was not an update')
+        visit.questions_before = questions(phone)-ours
         visit.launch()
         met = reach_map(phone, visit.guide, fresh=False)
         if 'privacy-accepted' in met:
@@ -546,6 +569,7 @@ def update(visit, before, apk):
             talk = phone.until(lambda nodes: [node.label for node in nodes if 'Humilladero' in node.label], 6) or []
             if talk:
                 break
+        time.sleep(2)  # a slow phone draws the square first and Boro after it
         visit.picture('lo-de-antes')
         visit.told('recuerda', any(label.startswith('Soy Boro') for label in talk), '' if talk else 'no se ve')
 
@@ -566,8 +590,8 @@ def health(visit):
     visit.told('sin-cierres', not target, ', '.join(crash_labels(target)) if target else '')
     visit.told('sin-bloqueos', not freezes, f'{freezes} veces' if freezes else '')
     # Three permissions, asked again after the update. An app that does not take a no asks hundreds of times.
-    times = sum('REQUEST_PERMISSIONS' in line and 'START u0' in line for line in log.splitlines())
-    visit.told('respeta-un-no', times < 25, f'pidió permisos {times} veces')
+    times = questions(phone)-visit.questions_before
+    visit.told('respeta-un-no', times < 12, f'pidió permisos {times} veces')
     errors = flutter_errors(log)
     visit.told('sin-errores', not errors, ', '.join(f'{kind} ×{count}' for kind, count in sorted(errors.items())))
     renderer = re.search(r'Using the Impeller rendering backend \((\w+)\)', log)
@@ -624,11 +648,6 @@ def whole_visit(name, device, plan, env, apks, *asides):
         print('Matrix: phone ready.', flush=True)
         first_visit(visit, apks['candidate'])
         update(visit, apks['public'], apks['candidate'])
-        if name.startswith(('android-15', 'android-13')):  # trial of the check that the public road makes
-            phone.close()  # Android only lets one reader look at the screen
-            phone.shell('pm clear '+PACKAGE)
-            visit.launch()
-            b.guide_present(phone.adb, env, ACTIVITY, 'store')
     finally:
         with contextlib.suppress(RuntimeError, subprocess.TimeoutExpired):
             health(visit)

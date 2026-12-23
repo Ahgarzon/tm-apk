@@ -56,6 +56,12 @@ class FakePhone:
         self.touched.append(node.label or node.kind)
         self.screens = [self.after] if self.after else self.screens
 
+    def press(self, node):
+        self.tap(node)
+
+    def close(self):
+        self.touched.append('new reader')
+
     def ask(self, *args, **_):
         self.touched.append(args[-1])
         return b''
@@ -200,8 +206,19 @@ class Screens(unittest.TestCase):
                 native_qa.reach_map(phone, 'Boro')
 
     def test_a_page_of_the_settings_is_closed(self):
-        with FakePhone(*[[node('Ajustes', package='com.android.settings')]]*4, MAP) as phone:
+        with FakePhone(*[[node('Ajustes', package='com.android.settings')]]*8, MAP) as phone:
             self.assertIn('another-app-closed', native_qa.reach_map(phone, 'Boro', fresh=False))
+            self.assertEqual(phone.touched, ['new reader', 'KEYCODE_BACK'])
+
+    def test_a_question_that_takes_to_close_is_touched_once(self):
+        allow = [dialog('permission_allow_button')]
+        with FakePhone(allow, allow, allow, MAP, CHAT) as phone:
+            native_qa.Phone.press(phone, allow[0])
+            self.assertEqual((phone.touched, phone.look()), (['permission_allow_button'], CHAT))
+
+    def test_a_chat_opened_by_mistake_is_closed(self):
+        with FakePhone(CHAT, MAP) as phone:
+            self.assertEqual(native_qa.reach_map(phone, 'Boro', fresh=False), ['chat-closed'])
             self.assertEqual(phone.touched, ['KEYCODE_BACK'])
 
     def test_a_release_needs_his_portrait_his_chat_and_one_name(self):

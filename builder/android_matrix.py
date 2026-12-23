@@ -172,14 +172,15 @@ def build():
 
 COLUMNS = {
     'instala': 'Instala', 'abre': 'Abre', 'respeta-un-no': 'Respeta un no', 'en-el-mapa': 'En el mapa',
-    'controles-libres': 'Controles libres', 'abre-el-chat': 'Abre el chat', 'responde': 'Responde', 'habla': 'Habla',
+    'controles-libres': 'Controles libres', 'escucha-al-instalar': 'Escucha al instalar', 'abre-el-chat': 'Abre el chat',
+    'responde': 'Responde', 'habla': 'Habla',
     'gira': 'Gira', 'sale-y-vuelve': 'Sale y vuelve', 'cierra-el-chat': 'Cierra', 'oye-boro': 'Oye «Boro»',
     'en-otra-pantalla': 'También en Ciudades', 'actualiza': 'Actualiza', 'recuerda': 'Recuerda',
     'un-solo-nombre': 'Un solo nombre', 'sin-cierres': 'Sin cierres', 'sin-bloqueos': 'Sin bloqueos',
     'sin-errores': 'Sin errores',
 }
 # What may be left without checking where the emulator has no sound, no question was wanted or no microphone was given.
-OPTIONAL = {'responde', 'habla', 'oye-boro', 'en-otra-pantalla', 'recuerda'}
+OPTIONAL = {'escucha-al-instalar', 'responde', 'habla', 'oye-boro', 'en-otra-pantalla', 'recuerda'}
 
 
 def verdict(result):

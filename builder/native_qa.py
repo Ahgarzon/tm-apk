@@ -327,7 +327,7 @@ class Phone:
             nodes = self.look()
             question = asked(nodes, self.accept)
             if question and question[0].startswith(('permission-', 'google-location-')):
-                self.tap(question[1])
+                self.press(question[1])
             elif found := test(nodes):
                 return found
             if time.monotonic() >= limit:
@@ -336,6 +336,14 @@ class Phone:
 
     def tap(self, node):
         self.ask('shell', 'input', 'tap', str(node.x), str(node.y))
+
+    def press(self, node):
+        """The button of a question that closes: a second tap would land on what is behind, and there it opens the chat."""
+        self.tap(node)
+        for _ in range(5):
+            time.sleep(1)
+            if node not in self.look():
+                return
 
     def picture(self):
         """The screen as PNG, or nothing when it did not arrive whole."""
@@ -352,8 +360,7 @@ def reach_map(phone, guide, fresh=True, limit=240, calm=10):
         phone.stand_in_popayan()
         nodes = phone.look()
         question = asked(nodes, phone.accept)
-        ours = any(node.package == PACKAGE for node in nodes)
-        away = 0 if ours or question or not nodes else away+1
+        away = 0 if question or any(node.package == PACKAGE for node in nodes) else away+1
         if question:
             word, node = question
             met.append(word)
@@ -367,11 +374,18 @@ def reach_map(phone, guide, fresh=True, limit=240, calm=10):
             if word == 'privacy-box-out-of-sight':
                 phone.ask('shell', 'input', 'swipe', *map(str, (node.x, node.box[1]-150, node.x, node.box[1]-400, 400)))
             else:
-                phone.tap(node)
+                phone.press(node)
             quiet = now
-        elif away >= 4:  # a page of the settings or the browser in front of the app
-            met.append('another-app-closed')
+        elif writing_field(nodes):
+            met.append('chat-closed')
             phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+            quiet = now
+        elif away == 4:  # an old reader may not see the window in front: first a new one
+            phone.close()
+        elif away >= 8:  # a page of the settings or the browser in front of the app
+            if nodes:
+                met.append('another-app-closed')
+                phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
             away, quiet = 0, now
         elif not any(on_map(nodes, guide)):
             quiet = now
