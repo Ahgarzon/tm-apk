@@ -282,6 +282,7 @@ class Ask(unittest.TestCase):
         for commit, pushed, reason in ((COMMIT, False, 'push its branch first'), ('main', True, 'full SHA'), ('a' * 39, True, 'full SHA')):
             answer, ran = self.ask(commit, pushed)
             self.assertIn(reason, answer)
+            self.assertEqual('push its branch first' in answer, not pushed)
             self.assertFalse([line for line in ran if 'workflow run' in line])
 
     def test_never_guesses_which_run_is_mine(self):

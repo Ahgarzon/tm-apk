@@ -385,9 +385,10 @@ def gh(*args):
 
 def ask(commit):
     """Start a run by hand and read it. Nothing changes in this folder."""
+    full_sha(commit)
     private_key()
     try:
-        local('gh', 'api', f'repos/{APP_REPOSITORY}/commits/{full_sha(commit)}', '--jq', '.sha')
+        local('gh', 'api', f'repos/{APP_REPOSITORY}/commits/{commit}', '--jq', '.sha')
     except RuntimeError as error:
         raise RuntimeError(f'{commit} is not in the GitHub of the app; push its branch first ({error})') from None
     said = gh('workflow', 'run', 'app-tests.yml', '--ref', local('git', 'branch', '--show-current'), '-f', 'source_commit=' + commit)
