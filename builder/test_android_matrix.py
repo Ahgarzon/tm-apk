@@ -279,6 +279,15 @@ class Checks(unittest.TestCase):
         self.assertEqual(driver.outside(CHAT, 1800, 800), ['Pregúntale a Boro', 'Enviar'])
         self.assertEqual(driver.outside(CHAT, 800, 1800), [])
 
+    def test_the_phone_is_turned_many_times_with_the_keyboard_open(self):
+        # Turned once in each visit, the app that closed was seen in 3 of 43.
+        with FakePhone(CHAT) as phone:
+            phone.shell = phone.touched.append
+            driver.turn_while_writing(types.SimpleNamespace(phone=phone, chat=lambda nodes: nodes[1]))
+        field, *turns = phone.touched
+        self.assertEqual(field, CHAT[1].label)
+        self.assertEqual([turn[-1] for turn in turns], ['1', '0']*10)
+
     def test_a_freeze_of_android_itself_is_told_from_one_of_the_app(self):
         app = 'Subject: Input dispatching timed out (com.gopluss.tourmapsgo)\nCmd line: com.gopluss.tourmapsgo\n'
         android = 'Subject: Blocked in handler on foreground thread (android.fg) for 15s\n\nCmd line: system_server\n'

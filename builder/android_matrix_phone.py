@@ -501,6 +501,18 @@ def turn(visit, sideways):
     raise RuntimeError('The phone did not turn')
 
 
+def turn_while_writing(visit):
+    """The keyboard leaves no height for the map behind the chat of a small phone. In 3 of 43 visits one turn like that
+    broke the map, and the app closed on the way back from another one: ten times here, so that it is not luck."""
+    field = visit.phone.until(visit.chat, 15)
+    if not field:
+        raise RuntimeError('The chat did not come back')
+    visit.phone.tap(field)
+    for sideways in (1, 0) * 10:
+        time.sleep(2)
+        visit.phone.shell(f'settings put system user_rotation {sideways}')
+
+
 def questions(phone):
     """How many times Android asked about a permission."""
     return sum('REQUEST_PERMISSIONS' in line and 'START u0' in line
@@ -560,6 +572,7 @@ def first_visit(visit, apk):
             raise RuntimeError('The chat is not there sideways')
         lost = outside(nodes, height, width)
         turn(visit, False)
+        turn_while_writing(visit)
         if not phone.until(visit.chat, 15):
             raise RuntimeError('The chat did not come back')
         visit.told('gira', not lost, ', '.join(lost))
