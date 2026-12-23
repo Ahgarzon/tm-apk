@@ -163,6 +163,51 @@ class Hearing(unittest.TestCase):
                 self.assertAlmostEqual((sum(x * x for x in far) / len(far)) ** .5, 8000 * noise, delta=100)
 
 
+class Listener(unittest.TestCase):
+    """What the phone wrote down while the guide of a place sounded, from second 1000 on."""
+    def judged(self, closes=('place', 'leave'), options=0x29, silent=()):
+        app, now, sound = [{'what': 'session', 'open': True, 'options': options, 'at': 1000}], 1000, []
+        for event in ('turn', 'error', 'covered', 'place', 'leave'):
+            app.append({'what': 'leave' if event == 'leave' else 'during', 'at': now, 'guide': now - 1000,
+                        **({} if event == 'leave' else {'event': event})})
+            if event in closes:
+                app.append({'what': 'session', 'open': False, 'options': options, 'at': now + .5})
+            now += 2
+            if event != 'leave':
+                app.append({'what': 'after', 'event': event, 'at': now, 'guide': now - 1000})
+            sound += [event not in silent]
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / 'app.log').write_text('\n'.join(['not one of its lines', *map(json.dumps, app)]))
+            simulators.hum(folder / 'guide.wav', 2)
+            with wave.open(str(folder / 'guide.wav')) as file:
+                note = file.readframes(file.getnframes())
+            (folder / 'sound.txt').write_text('1000.0\n')
+            (folder / 'sound.pcm').write_bytes(b''.join(note if x else bytes(len(note)) for x in sound))
+            lines, code = simulators.waited(folder)
+            (folder / 'sound.txt').unlink()
+            self.assertEqual(sum('was not recorded' in x for x in simulators.waited(folder)[0]), 3)
+            return lines, code
+
+    def test_well_when_nothing_else_loses_its_sound(self):
+        lines, code = self.judged()
+        self.assertEqual((code, lines[-1], sum(x.startswith('ok ') for x in lines)), (0, 'ALL WELL', 7), lines)
+        self.assertEqual(sum('closed 0 times under the guide, which was silent 0.00 s' in x for x in lines), 3, lines)
+
+    def test_not_well_when_somebody_does(self):
+        for wrong, name in (({'closes': ('turn', 'place', 'leave')}, 'turn'), ({'closes': ('error', 'place', 'leave')}, 'error'),
+                            ({'silent': ('covered',)}, 'covered'), ({'closes': ('leave',)}, 'place'), ({'closes': ('place',)}, 'leave'),
+                            ({'options': 0x28}, 'music'), ({'options': 0x2d}, 'headset')):
+            lines, code = self.judged(**wrong)
+            self.assertEqual((code, [x.split()[1] for x in lines if x.startswith('BAD')]), (1, [name]), lines)
+
+    def test_not_well_when_nobody_saw_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lines, code = simulators.waited(Path(folder), 'The phone did not start')
+        self.assertEqual((code, sum(x.startswith('BAD') for x in lines)), (1, 7), lines)
+        self.assertIn('The phone did not start', lines[-1])
+
+
 class Result(unittest.TestCase):
     def test_well_only_when_everything_was(self):
         self.assertEqual(simulators.summary(REPORT)[1], 0)

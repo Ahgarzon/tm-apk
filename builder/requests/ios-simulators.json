@@ -1,5 +1,5 @@
 {
   "source_commit": "24ff3d09c42d7d8cf85a16758bd2905f26b30d6e",
-  "macs": ["macos-15", "xcode-27"],
+  "macs": ["macos-15"],
   "phones": ["listener"]
 }

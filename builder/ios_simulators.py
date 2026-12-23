@@ -9,8 +9,8 @@ With store_checks one more Mac runs what the store archive checks before it
 signs: all the tests of the app and the native ones. Better to know it here.
 With hearing another one, without the app, writes down what the recognizer
 inside the device understands when every voice of the Mac calls Boro.
-The phone called listener does not open the app: there, alone, what waits for the
-name of Boro does it while a guide sounds in its app and music in another one.
+The phone called listener has only the part of the app that waits for the name
+of Boro, and tells whether the guide of a place goes on sounding meanwhile.
 
 The source is private and those logs are public: they show only fixed names and
 numbers. Pictures, videos, reports and logs leave encrypted for
@@ -84,7 +84,6 @@ CALLS = {  # the language that the app asks for, and how a visitor calls him
 }
 NOT_PEOPLE = {'Albert', 'Bad News', 'Bahh', 'Bells', 'Boing', 'Bubbles', 'Cellos', 'Good News', 'Jester', 'Organ', 'Superstar',
               'Trinoids', 'Whisper', 'Wobble', 'Zarvox'}
-NOTES = {'guide': 1000, 'music': 440}  # what sounds with the listener, in hertz
 CLOSED = 'THE APP CLOSED BY ITSELF'
 BLIND = 'THIS MAC NO LONGER SEES THE PHONE (the simulator failed, not the app): walk it again on another'
 # An Intel Mac needs a minute or more for each picture, and a video never ends there.
@@ -189,7 +188,7 @@ def build():
         return hear()
     source(os.environ['SOURCE_COMMIT'])
     if os.environ['PHONES'] == LISTENER:
-        return 0  # only one file of the app, and walk_on compiles it
+        return 0  # it is one file of the app, and waits() compiles it
     env = tools()
     if os.environ['PHONES'] == STORE:
         return rehearse(env)
@@ -526,45 +525,35 @@ def walk_on(name, kind, system):
 
 
 def waits(kind, system):
-    """What waits for the name of Boro, while a guide sounds in its app and music in another one."""
-    folder, phone, ear, problem = WORK / LISTENER, None, None, None
-    folder.mkdir(parents=True)
+    """The part of the app that waits for the name of Boro, while the guide of a place sounds."""
+    folder, app, bundle = WORK / LISTENER, WORK / LISTENER / 'Listener.app', 'com.tourmapsgo.listener'
+    phone = ear = problem = None
     compiler = ('xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-parse-as-library', '-I', folder, '-L', folder,
                 '-target', f'{platform.machine()}-apple-ios15.6-simulator')
-    must('The pretended Flutter did not compile', 'listener', *compiler, '-module-name', 'Flutter', '-emit-module', '-emit-library',
-         '-static', BUILDER / 'ios_listener/flutter.swift', '-o', folder / 'libFlutter.a')
-    must('The listener did not compile', 'listener', *compiler, '-module-name', 'Listener', BUILDER / 'ios_listener/probe.swift',
-         APP / 'ios/Runner/TourmapsLocalVoice.swift', '-lFlutter', '-o', folder / 'Listener')
     try:
+        app.mkdir(parents=True)
+        must('The pretended Flutter did not compile', LISTENER, *compiler, '-module-name', 'Flutter', '-emit-module',
+             '-emit-library', '-static', BUILDER / 'ios_listener/flutter.swift', '-o', folder / 'libFlutter.a')
+        must('The listener did not compile', LISTENER, *compiler, '-module-name', 'Listener', BUILDER / 'ios_listener/probe.swift',
+             APP / 'ios/Runner/TourmapsLocalVoice.swift', '-lFlutter', '-o', app / 'Listener')
+        hum(app / 'guide.wav', 60)
+        (app / 'Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': bundle, 'CFBundleExecutable': 'Listener', 'CFBundleName': 'Listener', 'CFBundleVersion': '1',
+            'CFBundleShortVersionString': '1', 'CFBundlePackageType': 'APPL', 'MinimumOSVersion': '15.6', 'UIDeviceFamily': [1],
+            'UILaunchScreen': {}, 'NSMicrophoneUsageDescription': 'x', 'NSSpeechRecognitionUsageDescription': 'x'}))
+        must('The listener could not be signed', LISTENER, 'codesign', '--force', '--sign', '-', app)
         phone = Phone(LISTENER, kind, system)
-        apps = {name: f'com.tourmapsgo.listener{name}' for name in ('.music', '')}
-        for name, bundle in apps.items():
-            app = folder / f'Listener{name}.app'
-            app.mkdir()
-            shutil.copy(folder / 'Listener', app)
-            for sound, note in NOTES.items():
-                hum(app / f'{sound}.wav', note)
-            (app / 'Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleIdentifier': bundle, 'CFBundleExecutable': 'Listener', 'CFBundleName': 'Listener', 'CFBundleVersion': '1',
-                'CFBundleShortVersionString': '1', 'CFBundlePackageType': 'APPL', 'MinimumOSVersion': '15.6', 'UIDeviceFamily': [1],
-                'UILaunchScreen': {}, 'NSMicrophoneUsageDescription': 'x', 'NSSpeechRecognitionUsageDescription': 'x',
-                **({'UIBackgroundModes': ['audio']} if name else {})}))
-            must('The listener could not be signed', 'listener', 'codesign', '--force', '--sign', '-', app)
-            simctl('install', phone.id, app)
-        simctl('privacy', phone.id, 'grant', 'microphone', apps[''])
-        ear = listen(phone.private)
-        for name, bundle in apps.items():  # the music first: then it is behind
-            log = phone.private / f'app{name}.log'
-            simctl('launch', f'--stdout={log}', f'--stderr={log}', phone.id, bundle)
-            time.sleep(5)
-        started = time.monotonic()
+        simctl('install', phone.id, app)
+        simctl('privacy', phone.id, 'grant', 'microphone', bundle)
+        ear, log, started = listen(phone.private), phone.private / 'app.log', time.monotonic()
+        simctl('launch', f'--stdout={log}', f'--stderr={log}', phone.id, bundle)
         while '"leave"' not in log.read_text(encoding='utf-8', errors='replace'):
-            if time.monotonic() - started > 6 * 60:
+            if time.monotonic() - started > 5 * 60:
                 raise RuntimeError('The listener did not finish')
             time.sleep(1)
         simctl('launch', phone.id, 'com.apple.Preferences')
         time.sleep(5)
-    except (RuntimeError, OSError, subprocess.SubprocessError, StopIteration) as error:
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         problem = str(error) if type(error) is RuntimeError else type(error).__name__
     if ear:
         ear.send_signal(signal.SIGINT)
@@ -572,82 +561,66 @@ def waits(kind, system):
     if phone:
         quiet('simctl', 'xcrun', 'simctl', 'shutdown', phone.id, limit=120)
     lines, code = waited(PRIVATE / LISTENER, problem)
-    (PRIVATE / LISTENER / 'said.txt').write_text('\n'.join(lines), encoding='utf-8')
     print(*lines, sep='\n')
     return code
 
 
 def waited(folder, problem=None):
-    """What to print of the listener, and the exit code."""
-    lines, bad = [], [problem] if problem else []
-    said = {name: [json.loads(x) for x in (folder / f'app{name}.log').read_text(encoding='utf-8', errors='replace').splitlines()
-                   if x.startswith('{')] if (folder / f'app{name}.log').is_file() else [] for name in ('', '.music')}
-    app, when, sounds = said[''], {}, notes(folder)
-    share = lambda sound, since, until: None if sounds is None else sounds(sound, since, until)
-    listened = lambda x: '' if x is None else f', heard {x:.0%} of the time'
+    """What to print of the listener, and the exit code.
+
+    A simulator only cuts the sound for a moment when its session closes: an iPhone stops for good all that
+    sounds in the app (Apple's reference of setActive). So each closing counts, and not only what was heard.
+    """
+    log, lines, bad = folder / 'app.log', [], [problem] if problem else []
+    app = [json.loads(x) for x in log.read_text(encoding='utf-8', errors='replace').splitlines() if x[:1] == '{'] if log.is_file() else []
+    session, when = [x for x in app if x['what'] == 'session'], {x.get('event', x['what']): {} for x in app}
     for line in app:
-        if line['what'] in ('during', 'after'):
-            when.setdefault(line['event'], {})[line['what']] = line
-        elif line['what'] == 'leave':
-            when['leave'] = {'during': line}
-    closed = lambda since, until: sum(x['what'] == 'session' and not x['open'] and since <= x['at'] <= until for x in app)
-    for event, meaning in {'turn': 'a turn of the listener ends', 'error': 'the recognizer fails',
-                           'covered': 'the notifications cover the app'}.items():
-        at = when.get(event, {})
-        if 'after' not in at:
-            bad.append(f'{event} was not seen')
+        when[line.get('event', line['what'])][line['what']] = line
+
+    def tell(good, name, what, reason):
+        lines.append(f'{"ok " if good else "BAD"} {name:<8} {what}')
+        bad.extend([] if good else [reason])
+
+    for event, meaning in {'turn': 'one of its turns ends', 'error': 'the recognizer fails', 'covered': 'the notifications cover the app',
+                           'place': 'a place takes the microphone', 'leave': 'the app leaves the screen'}.items():
+        since, until = (when.get(event, {}).get(x) for x in ('leave' if event == 'leave' else 'during', 'after'))
+        if not since or not until and event != 'leave':
+            tell(False, event, 'not seen', f'nobody saw what happens when {meaning}')
             continue
-        after = at['after']
-        audible = share('guide', after['at'] - 3, after['at'])
-        good = after['to'] - after['from'] > 2 and (audible is None or audible > .8)
-        lines.append(f'{"ok " if good else "BAD"} {event:<8} {meaning}: the guide {"goes on" if good else "stops"}{listened(audible)}, '
-                     f'its sound session closed {closed(at["during"]["at"], after["at"])} times')
-        if not good:
-            bad.append(f'the guide of a place is cut when {meaning}')
-    for event, until, meaning in (('place', 'after', 'a place takes the microphone away'), ('leave', None, 'the app leaves the screen')):
-        at = when.get(event, {})
-        good = 'during' in at and closed(at['during']['at'], at[until]['at'] if until in at else math.inf) > 0
-        lines.append(f'{"ok " if good else "BAD"} {event:<8} {meaning}: its sound session {"closes" if good else "stays open"}')
-        if not good:
-            bad.append(f'the sound session stays open when {meaning}')
-    ready = [x['at'] for x in app if x['what'] == 'listener' and x['type'] == 'ready']
-    if ready and 'turn' in when:  # until then only the listener was working
-        stops = sum(x.get('told') == 'stop' and x['at'] <= when['turn']['during']['at'] for x in said['.music'])
-        audible = share('music', ready[0], when['turn']['during']['at'])
-        good = not stops and (audible is None or audible > .95)
-        lines.append(f'{"ok " if good else "BAD"} music    he only waits for his name: the music of another app is stopped {stops} times'
-                     f'{listened(audible)}')
-        if not good:
-            bad.append('it stops the music of another app')
-    if sounds is None:
-        lines.append('NOTE: this Mac did not record the sound of this phone: nobody has heard it')
+        closed = sum(not x['open'] and since['at'] <= x['at'] <= (until['at'] if until else math.inf) for x in session)
+        if event in ('place', 'leave'):
+            tell(closed, event, f'{meaning}: its sound session {"closes" if closed else "stays open"}', f'it keeps the sound when {meaning}')
+            continue
+        quiet_for, lost = silence(folder, since['at'], until['at']), until['at'] - since['at'] - until['guide'] + since['guide']
+        tell(not closed and lost < .5 and (quiet_for or 0) < .5, event,
+             f'{meaning}: its sound session closed {closed} times under the guide, which was '
+             + ('not recorded' if quiet_for is None else f'silent {quiet_for:.2f} s') + f' and lost {max(0, lost):.2f} s',
+             f'it cuts the guide of a place when {meaning}')
+    options = [x['options'] for x in session if x['open']]
+    tell(options and all(x & 1 for x in options), 'music', 'it leaves the music of other apps alone' if options and all(x & 1 for x in options)
+         else 'it stops the music of other apps', 'it stops the music of other apps')
+    tell(options and not any(x & 4 for x in options), 'headset', 'wireless headphones keep their quality'
+         if options and not any(x & 4 for x in options) else 'wireless headphones sound like a call', 'wireless headphones sound like a call')
     return [*lines, 'NOT WELL: ' + ', '.join(bad) if bad else 'ALL WELL'], 1 if bad else 0
 
 
-def hum(file, note, seconds=60):
-    """A steady note, 16 bits at 16 kHz."""
-    period = array.array('h', (round(6000 * math.sin(2 * math.pi * note * i / 16000)) for i in range(16000)))
+def hum(file, seconds):
+    """A steady note of 1000 Hz, 16 bits at 16 kHz."""
+    note = array.array('h', (round(6000 * math.sin(math.pi * i / 8)) for i in range(16000)))
     with wave.open(str(file), 'wb') as opened:
         opened.setparams((1, 2, 16000, 0, 'NONE', ''))
-        opened.writeframes(period.tobytes() * seconds)
+        opened.writeframes(note.tobytes() * seconds)
 
 
-def notes(folder):
-    """Share of a moment, in tenths of a second, in which one of NOTES sounded. None: it was not recorded."""
+def silence(folder, since, until):
+    """Seconds without that note, in pieces of 20 ms. None: it was not recorded."""
     try:
         start, samples = float((folder / 'sound.txt').read_text()), array.array('h', (folder / 'sound.pcm').read_bytes())
     except (OSError, ValueError):
         return None
-    waves = {name: [[turn(2 * math.pi * note * i / 16000) for i in range(1600)] for turn in (math.sin, math.cos)]
-             for name, note in NOTES.items()}
-
-    def share(name, since, until):
-        first, pieces = max(0, int((since - start) * 10)), []
-        for i in range(first, max(first, int((until - start) * 10))):
-            piece = samples[i * 1600:(i + 1) * 1600]
-            pieces.append(math.hypot(*(sum(map(operator.mul, piece, x)) for x in waves[name])) / 800 > 200)
-        return sum(pieces) / len(pieces) if pieces else None
-    return share
+    waves = [[turn(math.pi * i / 8) for i in range(320)] for turn in (math.sin, math.cos)]
+    pieces = (samples[i * 320:(i + 1) * 320] for i in range(max(0, int((since - start) * 50)), max(0, int((until - start) * 50))))
+    return sum(math.hypot(*(sum(map(operator.mul, x, y)) for y in waves)) < 300 * 160 for x in pieces) / 50
 
 
 def listen(folder):
@@ -732,10 +705,8 @@ def read(run_id, folder=None):
             print(f'\n== {target.as_posix()}')
             for phone in sorted(x for x in target.iterdir() if x.is_dir()):
                 report = phone / 'report.json'
-                if phone.name == LISTENER:
-                    lines, bad = waited(phone)
-                else:
-                    lines, bad = summary(json.loads(report.read_text(encoding='utf-8')) if report.is_file() else None, private=True)
+                lines, bad = waited(phone) if phone.name == LISTENER else summary(
+                    json.loads(report.read_text(encoding='utf-8')) if report.is_file() else None, private=True)
                 print(f'\n{phone.name}', *lines, sep='\n')
                 code = max(code, bad)
             for log in sorted(target.glob('*-tests.log')):
