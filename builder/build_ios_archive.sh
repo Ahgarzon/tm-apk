@@ -13,13 +13,13 @@ out="$RUNNER_TEMP/tourmaps-ios-out"
 mkdir "$work" "$out"
 log="$work/private.log"
 : > "$log"
-# Both kinds of free Mac have the same Xcode and make the same archive.
+# An Intel Mac archives for the iPhone all the same.
 case "$(uname -m)" in
-  arm64) brew=/opt/homebrew chip=arm64 flutter=flutter_macos_arm64_3.47.5-stable.zip
+  arm64) brew=/opt/homebrew chip=arm64 flutter_zip=flutter_macos_arm64_3.47.5-stable.zip
     flutter_sha=d4dd908b5f8f65515831b6d68ae33307a813f2b68947dded7a1994ee5ea7cead ;;
-  x86_64) brew=/usr/local chip=x64 flutter=flutter_macos_3.47.5-stable.zip
+  x86_64) brew=/usr/local chip=x64 flutter_zip=flutter_macos_3.47.5-stable.zip
     flutter_sha=a7893bb0feecd8bd066f4f7e850356f896a6fc3b862e6c506d21c76691a66b72 ;;
-  *) exit 1 ;;
+  *) echo 'STOP: unknown Mac'; exit 1 ;;
 esac
 openssl3="$brew/opt/openssl@3/bin/openssl"
 seal() { "$openssl3" cms -encrypt -binary -stream -aes-256-cbc -outform DER -in "$1" -out "$2" "$builder/ios_recipient.pem"; }
@@ -59,14 +59,14 @@ unset GIT_SSH_COMMAND
 step tools
 # Apple accepts the iOS 26 SDK until April 2027 (ITMS-90725); 27.2 matches build 103.
 case "$RUNNER_IMAGE" in
-  macos-26 | macos-26-intel) xcode=26.6 ;;
+  macos-26|macos-26-intel) xcode=26.6 ;;
   xcode-27) xcode=27.2 ;;
   *) exit 1 ;;
 esac
 sudo xcode-select -s "/Applications/Xcode_$xcode.app"
 [[ "$(xcodebuild -version | head -1)" == "Xcode $xcode" ]]
 curl --fail --silent --show-error --location --retry 3 -o "$work/flutter.zip" \
-  "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$flutter"
+  "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$flutter_zip"
 echo "$flutter_sha  $work/flutter.zip" | shasum -a 256 -c - >>"$log"
 unzip -q "$work/flutter.zip" -d "$work"
 rm "$work/flutter.zip"

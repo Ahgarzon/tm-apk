@@ -4,8 +4,6 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from ios_simulators import FLUTTER
-
 ROOT = Path(__file__).resolve().parents[1]
 FLOW = (ROOT / '.github/workflows/ios-store-archive.yml').read_text()
 SCRIPT = (ROOT / 'builder/build_ios_archive.sh').read_text()
@@ -50,11 +48,16 @@ class IosArchive(unittest.TestCase):
         self.assertIn('BEGIN CERTIFICATE', (ROOT / 'builder/ios_recipient.pem').read_text())
         self.assertNotIn('PRIVATE KEY', (ROOT / 'builder/ios_recipient.pem').read_text())
 
-    def test_every_mac_uses_the_reviewed_flutter(self):
-        # The same two files that the simulators use, each one with its own digest.
-        for archive, digest in FLUTTER.values():
-            self.assertRegex(SCRIPT, rf'flutter={re.escape(archive)}\n\s+flutter_sha={digest} ;;')
-        self.assertIn('echo "$flutter_sha  $work/flutter.zip" | shasum -a 256 -c -', SCRIPT)
+    def test_both_kinds_of_mac_use_a_checked_flutter_and_no_path_of_the_other(self):
+        machines = re.search(r'case "\$\(uname -m\)" in\n(.*?)esac', SCRIPT, re.S)[1]
+        self.assertEqual(re.findall(r'^  (\w+)\) brew=(\S+) chip=(\S+) flutter_zip=(\S+)$', machines, re.M), [
+            ('arm64', '/opt/homebrew', 'arm64', 'flutter_macos_arm64_3.47.5-stable.zip'),
+            ('x86_64', '/usr/local', 'x64', 'flutter_macos_3.47.5-stable.zip')])
+        self.assertEqual(len(set(re.findall(r'flutter_sha=([0-9a-f]{64}) ;;', machines))), 2)
+        rest = SCRIPT.replace(machines, '')
+        self.assertIn('echo "$flutter_sha  $work/flutter.zip" | shasum -a 256 -c -', rest)
+        for only in ('arm64', 'x64', '/opt/homebrew', '/usr/local'):
+            self.assertNotIn(only, rest)
 
     def test_does_not_upload_to_apple(self):
         for word in ('altool', 'app-store-connect', 'APP_STORE_CONNECT'):
