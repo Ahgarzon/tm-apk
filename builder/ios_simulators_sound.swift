@@ -7,8 +7,13 @@ import Foundation
 import ScreenCaptureKit
 
 final class Ear: NSObject, SCStreamOutput {
+  /// The capture that is open now.
+  static var stream: SCStream?
+
   private let folder: URL, file: FileHandle
   private var first: Double?
+  /// When something last sounded, in seconds since 1970.
+  private(set) var sounded = 0.0
 
   init(_ folder: URL) throws {
     self.folder = folder
@@ -31,6 +36,7 @@ final class Ear: NSObject, SCStreamOutput {
       let heard = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(bytes) / 4)
       // The first sounds of a Mac that has just started may not be numbers.
       let samples = heard.map { $0.isFinite ? Int16(max(-1, min(1, $0)) * 32767) : 0 }
+      if samples.contains(where: { abs(Int($0)) > 300 }) { sounded = Date().timeIntervalSince1970 }
       // At its own place: a gap in what arrives is a silence, not a shorter recording.
       try file.seek(toOffset: UInt64(max(0, ((at - first!) * 16000).rounded())) * 2)
       try samples.withUnsafeBytes { try file.write(contentsOf: $0) }
@@ -40,7 +46,12 @@ final class Ear: NSObject, SCStreamOutput {
 
 signal(SIGINT, SIG_IGN)
 let interrupted = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-interrupted.setEventHandler { exit(0) }
+interrupted.setEventHandler {
+  // Who leaves without closing the capture may leave the next one deaf.
+  DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(0) }
+  guard let stream = Ear.stream else { exit(0) }
+  stream.stopCapture { _ in exit(0) }
+}
 interrupted.resume()
 
 let ear = try Ear(URL(fileURLWithPath: CommandLine.arguments[1]))
@@ -51,10 +62,24 @@ options.channelCount = 1
 options.width = 16  // the picture is not used
 options.height = 16
 options.minimumFrameInterval = CMTime(value: 5, timescale: 1)
-let screen = try await SCShareableContent.current.displays[0]
-let stream = SCStream(filter: SCContentFilter(display: screen, excludingWindows: []), configuration: options, delegate: nil)
-try stream.addStreamOutput(ear, type: .audio, sampleHandlerQueue: DispatchQueue(label: "ear"))
-try await stream.startCapture()
-print("listening")
-fflush(stdout)
-while true { try await Task.sleep(nanoseconds: 1_000_000_000) }
+let screen = try await SCShareableContent.current.displays[0], queue = DispatchQueue(label: "ear")
+// A capture may go deaf while the phone goes on sounding: after three seconds
+// of silence there is a new one.
+while true {
+  let stream = SCStream(filter: SCContentFilter(display: screen, excludingWindows: []), configuration: options, delegate: nil)
+  try stream.addStreamOutput(ear, type: .audio, sampleHandlerQueue: queue)
+  Ear.stream = stream
+  await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+    stream.startCapture { error in
+      print(Date().timeIntervalSince1970, error.map { "\($0)" } ?? "listening")
+      fflush(stdout)
+      done.resume()
+    }
+  }
+  let since = Date().timeIntervalSince1970
+  repeat { try await Task.sleep(nanoseconds: 500_000_000) }
+  while Date().timeIntervalSince1970 - max(since, ear.sounded) < 3
+  await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+    stream.stopCapture { _ in done.resume() }
+  }
+}

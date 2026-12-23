@@ -1,12 +1,15 @@
 {
   "source_commit": "8b0a2564a702420fb6684de81483864860471f10",
   "macs": [
-    "macos-26-intel"
+    "macos-15",
+    "macos-26",
+    "xcode-27"
   ],
   "phones": [
     "listener",
     "guide",
     "small",
-    "large"
+    "large",
+    "tablet"
   ]
 }
