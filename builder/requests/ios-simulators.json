@@ -1,9 +1,7 @@
 {
-  "source_commit": "e418187780156d3b244981a2392884d89dedf865",
+  "source_commit": "24ff3d09c42d7d8cf85a16758bd2905f26b30d6e",
   "macs": [
-    "macos-15",
-    "macos-26",
-    "xcode-27"
+    "macos-26-intel"
   ],
   "phones": [
     "listener",

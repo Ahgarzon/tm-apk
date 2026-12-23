@@ -548,7 +548,8 @@ def guide(phone):
 def under(step, phone):
     """How the guide was heard once his ear had opened again, and whether he closed the sound of the app under it."""
     since, again, until = (x / 1000 for x in step['sounds'])
-    step['heard'] = heard(phone.private, again, until)
+    # As with the listener: a Mac that did not hear it before was not recording.
+    step['heard'] = heard(phone.private, again, until) if heard(phone.private, since, again) else None
     closed = sum(x['what'] == 'session' and not x['open'] and since <= x['at'] <= until for x in told(phone.log))
     if closed and step['ok']:
         step.update(ok=False, problem=f'he closed the sound of the app {closed} times under the guide')

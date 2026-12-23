@@ -228,6 +228,16 @@ class Listener(unittest.TestCase):
             self.assertNotIn('SIMCTL_CHILD_DYLD_INSERT_LIBRARIES', os.environ)
             self.assertEqual(simulators.summary({**REPORT, 'steps': [step]})[1], code, closes)
 
+    def test_in_the_whole_app_only_a_mac_that_was_recording_misses_the_guide(self):
+        for before, after, code in ((9000, 9000, 0), (9000, 0, 1), (0, 0, 0)):
+            with tempfile.TemporaryDirectory() as name:
+                phone, step = mock.Mock(private=Path(name), log=Path(name) / 'app.log'), {**STEP, 'sounds': [1000000, 1001000, 1002000]}
+                phone.log.write_text('')
+                (phone.private / 'sound.txt').write_text('1000.0\n')
+                (phone.private / 'sound.pcm').write_bytes(array.array('h', [before] * 16000 + [after] * 16000).tobytes())
+                simulators.under(step, phone)
+            self.assertEqual(simulators.summary({**REPORT, 'steps': [step]})[1], code, (before, after))
+
     def test_not_well_when_nobody_saw_it(self):
         with tempfile.TemporaryDirectory() as folder:
             lines, code = simulators.waited(Path(folder), 'The phone did not start')
