@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -175,6 +176,19 @@ class Handset extends BinaryMessenger {
           },
         ],
       });
+
+  /// Moves a map of that [size] so that all the [points] (latitude, longitude)
+  /// are in sight, with their pins, under what covers its first [top] points.
+  static Future<void> fit(String map, Size size, Iterable<(double, double)> points, {double top = 0}) {
+    final north = points.map((p) => p.$1).reduce(max), south = points.map((p) => p.$1).reduce(min);
+    final east = points.map((p) => p.$2).reduce(max), west = points.map((p) => p.$2).reduce(min);
+    final metres = 111320 * cos(north * pi / 180);
+    final room = Size(size.width - 90, size.height - top - 110); // a pin is as tall as this margin
+    final scale = max((east - west) * metres / room.width, (north - south) * 111320 / room.height);
+    final zoom = min(18.0, log(156543 / scale) / ln2);
+    final up = (top / 2 + 12) * 156543 / pow(2, zoom) / 111320;
+    return look(map, (north + south) / 2 + up, (east + west) / 2, zoom);
+  }
 }
 
 /// The way to Boro's service. His answers are real; what he said once to a
@@ -313,6 +327,12 @@ class Walk {
   Rect get screen {
     final view = WidgetsBinding.instance.platformDispatcher.views.first;
     return Offset.zero & view.physicalSize / view.devicePixelRatio;
+  }
+
+  /// What the clock and the camera of the phone take at the top.
+  double get top {
+    final view = WidgetsBinding.instance.platformDispatcher.views.first;
+    return view.padding.top / view.devicePixelRatio;
   }
 
   bool _inSight(Element element) {

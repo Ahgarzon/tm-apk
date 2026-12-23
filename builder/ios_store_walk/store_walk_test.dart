@@ -85,8 +85,8 @@ class _StoreTour {
     return found.isNotEmpty && ((found.last as StatefulElement).state as dynamic).engine.talking == true;
   }
 
-  Future<void> _look(double zoom, {double north = 0, double east = 0, double pitch = 0}) async {
-    await Handset.look(Handset.maps.first, _latitude + north, _longitude + east, zoom, pitch: pitch);
+  Future<void> _look(double zoom, {double north = 0, double east = 0}) async {
+    await Handset.look(Handset.maps.first, _latitude + north, _longitude + east, zoom);
     await walk.pause(3.5); // Apple draws the streets
   }
 
@@ -102,23 +102,35 @@ class _StoreTour {
     }, seconds: 90);
     await walk.hope('Boro is on the map', () => walk.seen(_named('BoroMapButton')), seconds: 30);
     await walk.step('mapa', _map);
+    // Before any page with a dark bar: the map keeps the white clock of those.
+    await walk.step('categoria', _category);
+    await walk.step('menu', () async {
+      await walk.tap(find.byIcon(Icons.menu_rounded));
+      await walk.pause(1);
+      await walk.shoot('menu', times: 1, logo: true);
+      await walk.tap(find.byIcon(Icons.menu_rounded));
+    });
     await walk.step('boro-saludo', _greeting);
     await walk.step('boro-respuesta', () => _answer('boro-respuesta', '¿Qué es la Torre del Reloj?', 'es'));
     await walk.step('boro-cerca', () => _answer('boro-cerca', '¿Qué puedo visitar cerca de mí?', 'es'));
     await walk.step('ruta', _route);
+    await walk.step('semana-santa-dia', _day);
+    // After a page with a dark bar the clock is white, as these photographs need.
     await walk.step('lugar', () async {
       for (final (id, name) in [(48, 'torre'), (104, 'humilladero'), (35, 'ermita')]) {
         await walk.home();
         final place = await _place(id);
         await walk.open(() => ExploradorDetalles(lugar: place));
-        await walk.whenDrawn(after: 2);
+        await walk.whenDrawn(after: 1);
+        await walk.tap(find.byIcon(Icons.play_arrow_rounded));
+        await walk.hope('the audio guide speaks', () => walk.seen(find.byIcon(Icons.pause_rounded)));
+        await walk.pause(9);
         await walk.shoot('lugar-$name', times: 1);
         await walk.tester.timedDragFrom(walk.screen.center, const Offset(0, -260), const Duration(milliseconds: 500));
         await walk.whenDrawn(after: 1.5);
         await walk.shoot('lugar-$name-abajo', times: 1);
       }
     });
-    await walk.step('semana-santa-dia', _day);
     await walk.step('semana-santa-mapa', _procession);
     await walk.step('semana-santa-paso', _float);
     await walk.step('ciudades', _cities);
@@ -127,42 +139,35 @@ class _StoreTour {
       await walk.whenDrawn();
       await walk.shoot('semana-santa-junta', times: 1);
     });
-    await walk.step('categoria', () async {
-      for (final name in ['Iglesias', 'Museos', 'Semana Santa']) {
-        await Scrollable.ensureVisible(walk.tester.element(find.text(name).first), alignment: .5);
-        await walk.tap(find.text(name));
-        await walk.whenDrawn();
-        await walk.shoot('categoria-${name.toLowerCase().replaceAll(' ', '-')}', times: 1, logo: true);
-      }
-      await Scrollable.ensureVisible(walk.tester.element(find.text('Todos').first));
-      await walk.tap(find.text('Todos'));
-    });
-    await walk.step('menu', () async {
-      await walk.tap(find.byIcon(Icons.menu_rounded));
-      await walk.pause(1);
-      await walk.shoot('menu', times: 1, logo: true);
-      await walk.tap(find.byIcon(Icons.menu_rounded));
-    });
     await walk.step('mi-plan', () async {
-      for (final id in [48, 104, 35]) {
+      for (final id in [48, 43, 104, 35, 93, 95, 50, 25]) {
         await PlanService().guardarLugar(await _place(id));
       }
       await walk.open(() => const MiPlanScreen());
       await walk.whenDrawn();
       await walk.shoot('mi-plan', times: 1);
+      await walk.tap(find.text('VER MI RUTA OPTIMIZADA'));
+      await walk.whenDrawn(after: 6);
+      await walk.shoot('mi-plan-ruta', times: 1);
     });
     await walk.step('descargar', () async {
       await walk.open(() => const PantallaDescargaOffline());
       await walk.pause(3);
       await walk.shoot('descargar-aviso', times: 1);
-      if (walk.seen(find.text('CENTRAL DE MAPAS OFFLINE'))) walk.navigator.pop();
-      await walk.whenDrawn(after: 2);
-      await walk.shoot('descargar', times: 1);
+      if (walk.seen(find.text('AHORA NO'))) await walk.tap(find.text('AHORA NO'));
+      await walk.whenDrawn(after: 1);
+      await walk.tap(find.text('DESCARGAR MAPAS OFFLINE DE OTRAS CIUDADES'));
+      await walk.whenDrawn(after: 1.5);
+      await walk.shoot('descargar-ciudades', times: 1);
+      walk.navigator.pop();
     });
     await walk.step('pasaporte', () async {
       await walk.open(() => const PasaporteScreen());
-      await walk.pause(9); // its book is a page of the web
-      await walk.shoot('pasaporte', times: 2, gap: 3);
+      await walk.whenDrawn(after: 2);
+      await walk.shoot('pasaporte', times: 1);
+      await walk.tap(find.text('Consultar la guía del pasaporte'));
+      await walk.pause(14); // it is a book in a page of the web
+      await walk.shoot('pasaporte-guia', times: 2, gap: 4);
     });
     await walk.step('informe', () async {
       await walk.open(() => TourmapsColors(child: TourmapsWhatsappScreen(client: _client)));
@@ -187,25 +192,18 @@ class _StoreTour {
         }
       });
     }
-    await walk.step('mapa-con-evento', () async {
-      Handset.noEvent = false;
-      await walk.hope('the live event', () => walk.seen(find.text('Procesiones')), seconds: 45);
-      await _look(17.4, north: .0004);
-      await walk.shoot('mapa-con-evento', times: 3, logo: true);
-    });
   }
 
   Future<void> _map() async {
     await walk.hope('the place in front', () => walk.seen(find.text('LUGAR FRENTE A TI')), seconds: 30);
     await walk.whenDrawn(after: 4);
-    await walk.shoot('mapa-abierto', times: 2, logo: true);
-    for (final (name, zoom, north, pitch) in [
-      ('mapa-cerca', 18.0, .0002, 0.0),
-      ('mapa-centro', 17.3, .0004, 0.0),
-      ('mapa-ciudad', 16.6, .0006, 0.0),
-      ('mapa-inclinado', 17.6, .0008, 45.0),
+    await walk.shoot('mapa-abierto', times: 1, logo: true);
+    for (final (name, zoom, north, east) in [
+      ('mapa-cerca', 18.0, .0002, .0004),
+      ('mapa-centro', 17.3, .0004, .0004),
+      ('mapa-este', 17.3, .0004, .0009),
     ]) {
-      await _look(zoom, north: north, pitch: pitch);
+      await _look(zoom, north: north, east: east);
       await walk.shoot(name, times: 2, logo: true);
     }
   }
@@ -222,8 +220,12 @@ class _StoreTour {
     await walk.pause(3);
     await walk.shoot('boro-listo', times: 2);
     await walk.home();
-    await _look(17.3, north: .0004);
+    await _look(17.3, north: .0004, east: .0009);
     await walk.shoot('mapa-sin-globo', times: 2, logo: true);
+    await walk.open(() => JarvisTourmapsScreen(client: _client, historyLoader: () async => const []));
+    await walk.until('the conversation opens', () => _chatting);
+    await walk.pause(1);
+    await walk.shoot('boro-saludo-otra', times: 4, gap: .5);
   }
 
   Future<void> _answer(String id, String question, String language) async {
@@ -261,7 +263,10 @@ class _StoreTour {
     walk.note('older streets', route.olderBundledStreets);
     TourmapsRouteState.show(route);
     await walk.open(() => TourmapsRouteScreen(route: route, narration: route.narrationForLocale('es-CO')));
-    await walk.whenDrawn(after: 5);
+    await walk.whenDrawn(after: 3);
+    final sights = [(_latitude, _longitude), for (final stop in route.stops) (stop.point.lat, stop.point.lon)];
+    await Handset.fit(Handset.maps.last, walk.tester.getSize(find.byType(TourmapsAppleMap).last), sights);
+    await walk.pause(5);
     await walk.shoot('ruta', times: 2);
     // The stops with their photographs.
     await walk.tester.timedDragFrom(
@@ -269,6 +274,8 @@ class _StoreTour {
     await walk.whenDrawn(after: 1);
     await walk.shoot('ruta-paradas', times: 1);
     await walk.home();
+    await walk.pause(3);
+    await Handset.fit(Handset.maps.first, walk.tester.getSize(find.byType(TourmapsAppleMap).first), sights, top: 150);
     await walk.pause(5);
     await walk.shoot('ruta-mapa', times: 2, logo: true);
     TourmapsRouteState.clear();
@@ -296,14 +303,17 @@ class _StoreTour {
     await walk.home();
     for (final (day, name) in [(DiaProcesion.viernes, 'viernes'), (DiaProcesion.jueves, 'jueves')]) {
       JuntaRouteState.show(day);
-      await walk.pause(6);
+      await walk.pause(4);
+      await Handset.fit(Handset.maps.first, walk.tester.getSize(find.byType(TourmapsAppleMap).first),
+          [for (final corner in JuntaRouteState.geometry) (corner.latitude, corner.longitude)], top: 150);
+      await walk.pause(4);
       await walk.shoot('semana-santa-mapa-$name', times: 2, logo: true);
     }
     JuntaRouteState.clear();
   }
 
   Future<void> _float() async {
-    for (final (day, floats) in [(DiaProcesion.viernes, [0, 5, 11, 12]), (DiaProcesion.jueves, [3, 6])]) {
+    for (final (day, floats) in [(DiaProcesion.viernes, [5, 12]), (DiaProcesion.jueves, [3, 6])]) {
       final programme = juntaPrograma2026[day]!;
       for (final index in floats.where((i) => i < programme.pasos.length)) {
         await walk.home();
@@ -318,14 +328,33 @@ class _StoreTour {
     }
   }
 
+  Future<void> _category() async {
+    for (final name in ['Iglesias', 'Museos', 'Semana Santa', 'Restaurantes']) {
+      if (!walk.seen(find.text(name))) continue;
+      await Scrollable.ensureVisible(walk.tester.element(find.text(name).first), alignment: .5);
+      await walk.tap(find.text(name));
+      await walk.whenDrawn(after: 2);
+      await walk.shoot('categoria-${name.toLowerCase().replaceAll(' ', '-')}', times: 1, logo: true);
+    }
+    await Scrollable.ensureVisible(walk.tester.element(find.text('Todos').first));
+    await walk.tap(find.text('Todos'));
+  }
+
   Future<void> _cities() async {
     await walk.open(() => const ExploradorScreen());
     await walk.whenDrawn(seconds: 40, after: 2);
     await walk.shoot('ciudades', times: 3, gap: 5);
     final popayan = find.textContaining(RegExp('^popay[aá]n', caseSensitive: false));
-    await walk.bring(find.text('Destinos disponibles'), below: 130);
-    await walk.whenDrawn(seconds: 40, after: 1.5);
-    await walk.shoot('ciudades-lista', times: 1);
+    final bar = walk.top + kToolbarHeight;
+    for (final (name, above, below) in [
+      ('lista', 'Destinos disponibles', bar + 6),
+      ('mundo', 'Cajibío', bar - 56),
+      ('popayan', 'Piamonte', bar - 56),
+    ]) {
+      await walk.bring(find.text(above), below: below);
+      await walk.whenDrawn(seconds: 40, after: 1.5);
+      await walk.shoot('ciudades-$name', times: 1);
+    }
     if (!await walk.bring(popayan, below: 300)) return;
     await walk.tap(popayan);
     await walk.whenDrawn(after: 2);
