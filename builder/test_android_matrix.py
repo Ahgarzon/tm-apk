@@ -300,14 +300,18 @@ class Checks(unittest.TestCase):
         self.assertIsNone(driver.answer([send, said], {said.label}, question))
 
     def test_the_voice_of_the_phone_is_not_his_own(self):
-        visit = types.SimpleNamespace(sound=True)
+        visit, seen = types.SimpleNamespace(sound=True), '12-23 09:30:49.000'
+        waiting = '12-23 09:30:09.979   622  2609 D NuPlayerDriver: NuPlayerDriver(0x7b62) created, clientPid(6544)\n'
         for log in ('I GoogleTTSServiceImpl: TTS dispatch: es-us', 'I TTS     : Synthesis request for locale spa-USA',
                     'I NetworkSynthesizer: Changing network TTS locale'):
-            self.assertEqual(driver.whose_voice(visit, 4.5, log), (True, '4.5 s, con la voz del teléfono'))
-        self.assertEqual(driver.whose_voice(visit, 4.5, 'D NuPlayerDriver: created'), (True, '4.5 s, con su propia voz'))
-        self.assertFalse(driver.whose_voice(visit, .4, '')[0])
-        self.assertIsNone(driver.whose_voice(visit, .4, 'pcm_writei failed '*9)[0])
-        self.assertIsNone(driver.whose_voice(types.SimpleNamespace(sound=None), 0, '')[0])
+            self.assertEqual(driver.whose_voice(visit, 4.5, waiting+log, seen), (True, '4.5 s, con la voz del teléfono'))
+        for own in ('12-23 09:30:46.064   622  2609 D NuPlayerDriver: NuPlayerDriver(0x7b63) created, clientPid(6544)',
+                    '12-23 09:30:52.106  1395  6256 D NuPlayerDriver: notifyListener_l(0xf0a2), (1, 0, 0), loop setting(0, 0)'):
+            self.assertEqual(driver.whose_voice(visit, 4.5, waiting+own, seen), (True, '4.5 s, con su propia voz'))
+            self.assertIsNone(driver.whose_voice(visit, .4, waiting+own+' pcm_writei failed'*9, seen)[0])
+            self.assertFalse(driver.whose_voice(visit, .4, waiting+own, seen)[0])
+        self.assertEqual(driver.whose_voice(visit, 1.5, waiting, seen), (False, 'no leyó la respuesta'))
+        self.assertIsNone(driver.whose_voice(types.SimpleNamespace(sound=None), 0, '', seen)[0])
 
     def test_the_apologies_of_the_app_are_not_answers(self):
         for text in ('Boro no está disponible en este momento. Inténtalo en unos minutos',

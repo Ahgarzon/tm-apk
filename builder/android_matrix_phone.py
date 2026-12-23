@@ -5,6 +5,7 @@ result go to an artifact; the complete private log travels encrypted.
 """
 import array
 import contextlib
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ BACK = ('Volver', 'Back', 'Retour')
 OLDER = ('Ver lo que hablamos antes', 'See our earlier conversation', 'Voir notre conversation précédente')
 ROUTE = ('Tu ruta en TourMaps', 'Your TourMaps route', 'Ton parcours TourMaps')  # the walk that he draws
 PHONE_VOICE = re.compile('TTS dispatch|Synthesis request|NetworkSynthesizer')  # how Google's voices tell that they speak
+PLAYER = re.compile(r'NuPlayerDriver.*(?:created, clientPid|, \(1, 0, 0\), loop)')  # and Android, that an app plays a file
 LISTENING = ('Escuchando', 'Listening', 'Écoute')
 PROBLEM = re.compile(  # the texts of the app for a question without an answer
     'no está disponible|Se perdió la conexión|tardó más de lo normal|Hay muchas consultas|límite de consultas|cupo '
@@ -302,13 +304,17 @@ def answer(nodes, before, question):
     return max(said, key=len) if ready and said else None
 
 
-def whose_voice(visit, heard, log):
-    """Good, and in words, what sounded after the question."""
+def whose_voice(visit, heard, log, seen):
+    """Good, and in words, what sounded after the question. The answer was seen at that time of the phone."""
     if not visit.sound:
         return None, 'sin medir el sonido'
-    if heard <= 1 and log.count('pcm_writei failed') > 5:
-        return None, 'el altavoz de este emulador falla'
-    return heard > 1, f"{heard} s, con {'la voz del teléfono' if PHONE_VOICE.search(log) else 'su propia voz'}"
+    # While he looks for the answer he says so with a recording of his own: that is not yet the answer.
+    since = datetime.strptime('2000-'+seen, '%Y-%m-%d %H:%M:%S.%f') - timedelta(seconds=4)
+    whose = ('la voz del teléfono' if PHONE_VOICE.search(log) else 'su propia voz'
+             if any(PLAYER.search(line) and line[:14] >= f'{since:%m-%d %H:%M:%S}' for line in log.splitlines()) else None)
+    if whose and heard <= 1 and log.count('pcm_writei failed') > 5:
+        return None, f'el altavoz de este emulador falla; hablaba con {whose}'
+    return bool(whose) and heard > 1, f'{heard} s, con {whose}' if whose else 'no leyó la respuesta'
 
 
 def ask_guide(visit):
@@ -334,6 +340,7 @@ def ask_guide(visit):
     begun = time.monotonic()
     time.sleep(2)
     said = phone.until(lambda nodes: answer(nodes, before, question), 150)
+    seen = phone.shell("date '+%m-%d %H:%M:%S.000'")
     seconds = round(time.monotonic()-begun)
     visit.picture('respuesta')
     if not said:
@@ -350,7 +357,7 @@ def ask_guide(visit):
     heard = visit.sound.loud_since(mark) if visit.sound else 0
     if heard:  # his voice, for whoever has the key of the private log: 16 kHz, one channel, 16 bits
         (b.LOG / 'voz.raw').write_bytes(visit.sound.file.read_bytes()[mark:])
-    good, words = whose_voice(visit, heard, phone.shell(f"logcat -d -b main -T '{clock}'", timeout=120))
+    good, words = whose_voice(visit, heard, phone.shell(f"logcat -d -b main -T '{clock}'", timeout=120), seen)
     visit.told('habla', good if good or not problem else None, words)
     if drawn:
         visit.result['asides'].append('respondió con la caminata dibujada en el mapa')
@@ -384,8 +391,8 @@ def answers_to_his_name(visit, check):
             visit.picture(check)
             return visit.told(check, True, f'a la {number}.ª vez')
     print('Matrix: seconds that the phone took to hear each voice: '+', '.join(took), flush=True)
-    # A busy emulator puts silence into the middle of what it hears, from Android 13 on, and the newest ones fail.
-    broken = visit.phone.shell('logcat -d -b main -t 3000').count('pcm_readi ')
+    # A busy emulator puts silence into the middle of what it hears, from Android 12 on, and the newest ones fail.
+    broken = len(re.findall('pcm_readi? ', visit.phone.shell('logcat -d -b main -t 3000')))
     if broken > 20 or not any(re.match(r'\d', word) for word in took):
         return visit.told(check, None, 'el micrófono de este emulador corta la voz')
     return visit.told(check, missed, 'no respondió')
