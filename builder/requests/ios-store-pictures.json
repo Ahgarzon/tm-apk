@@ -2,11 +2,12 @@
   "source_commit": "fb8bf5d84c3f9dde0057ef5cbaba7ddd3a77301d",
   "phones": {
     "macos-15": [
-      "iphone",
-      "ipad"
+      "ipad",
+      "iphone"
     ],
     "xcode-27": [
-      "iphone"
+      "iphone",
+      "ipad"
     ]
   },
   "screens": [],

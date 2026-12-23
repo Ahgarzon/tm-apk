@@ -176,12 +176,13 @@ class Handset(base.Phone):
         started = time.monotonic()
         while True:  # a Mac that has just started knows the system before it knows its models
             listed = json.loads(base.simctl('list', 'runtimes', '--json'))['runtimes']
-            runtime = next((x for x in listed if x['isAvailable'] and x['version'].startswith(system) and 'iOS' in x['name']), {})
-            known = {x['name']: x['identifier'] for x in runtime.get('supportedDeviceTypes', [])}
-            model = next((x for x in MODELS[name] if x in known), None)
-            if model:
-                print(f'{model}, iOS {runtime["version"]}')
-                return base.simctl('create', name, known[model], runtime['identifier']).strip()
+            for runtime in listed:  # Xcode 27 has two with the same number, and one is only for the iPhone that folds
+                if not runtime['isAvailable'] or not runtime['version'].startswith(system) or 'iOS' not in runtime['name']:
+                    continue
+                known = {x['name']: x['identifier'] for x in runtime.get('supportedDeviceTypes', [])}
+                if model := next((x for x in MODELS[name] if x in known), None):
+                    print(f'{model}, iOS {runtime["version"]}')
+                    return base.simctl('create', name, known[model], runtime['identifier']).strip()
             if time.monotonic() - started > 60:
                 (base.PRIVATE / 'runtimes.log').write_text(json.dumps(listed, indent=1))
                 raise RuntimeError(f'iOS {system} has no {MODELS[name][0]}')
