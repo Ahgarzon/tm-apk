@@ -47,6 +47,9 @@ class PretendService extends HttpOverrides {
   /// How many times each address was asked, and how it was answered.
   final asked = <String, int>{};
 
+  /// The visitor stands before a place with a guide, which sounds by itself.
+  bool guide = false;
+
   /// Every piece of voice served, with the mouth that went with it.
   final voices = <Map<String, Object>>[];
 
@@ -75,12 +78,17 @@ class PretendService extends HttpOverrides {
         response.statusCode = 503;
         json = {'error': 'voice-busy'};
       }
+    } else if (path.endsWith('.mp3')) {
+      response.add(_narration(75));
     } else if (path.contains('/fotos/') || path.contains('/photo/')) {
       response.add(_photo);
     } else {
       json = switch (path.split('/').last) {
         'status' => {'state': 'available'},
-        'lugares' || 'catalog' when request.uri.queryParameters.isEmpty => places,
+        'lugares' || 'catalog' when request.uri.queryParameters.isEmpty => [
+          if (guide) {..._place(99, 'Casa Mosquera', 'Museos', 2.4418, -76.6063), 'ActivarAudio': true, 'audioUrl': 'guide.mp3'},
+          ...places,
+        ],
         'zonas-seguridad' || 'municipios' => <Object>[],
         'configuracion' => {'activanadia': true},
         'eventos-radar-inicio' ||
@@ -181,12 +189,7 @@ class PretendService extends HttpOverrides {
   /// A piece of a narration the app already carries, as long as [text] takes to
   /// say, and a mouth that opens and closes like speech.
   (Uint8List, String) _speech(String text) {
-    const frame = 576 / 22050;
-    final seconds = math.max(1.4, text.length / 14.5), sound = BytesBuilder();
-    for (var i = 0; i < seconds / frame; i++) {
-      sound.add(_recording[_next]);
-      _next = _next + 1 < _recording.length ? _next + 1 : 33;
-    }
+    final seconds = math.max(1.4, text.length / 14.5), sound = _narration(seconds);
     final shapes = Uint8List((seconds * 25).round() * 2);
     for (var i = 0; i < shapes.length ~/ 2; i++) {
       final t = i / 25, open = math.sin(t * 27 + 2.2 * math.sin(t * 2.3)) * .8 + math.sin(t * 9) * .3;
@@ -196,7 +199,17 @@ class PretendService extends HttpOverrides {
     final mouth = base64Url.encode(shapes).replaceAll('=', '');
     voices.add({'at': DateTime.now().millisecondsSinceEpoch, 'letters': text.length,
       'seconds': seconds, 'mouth': mouth});
-    return (sound.takeBytes(), '1.25.$mouth');
+    return (sound, '1.25.$mouth');
+  }
+
+  Uint8List _narration(double seconds) {
+    const frame = 576 / 22050;
+    final sound = BytesBuilder();
+    for (var i = 0; i < seconds / frame; i++) {
+      sound.add(_recording[_next]);
+      _next = _next + 1 < _recording.length ? _next + 1 : 33;
+    }
+    return sound.takeBytes();
   }
 
   static List<Uint8List> _mp3Frames(Uint8List data) {
@@ -231,8 +244,13 @@ class Outside {
 
   bool get _there => File('${folder.path}/outside').existsSync();
 
+  late final String _told = _there ? File('${folder.path}/outside').readAsStringSync() : '';
+
   /// This Mac needs a minute or more for a picture.
-  late final bool slow = _there && File('${folder.path}/outside').readAsStringSync() == 'slow';
+  late final bool slow = _told == 'slow';
+
+  /// This time only the guide of a place, with an ear that opens.
+  late final bool guide = _told == 'guide';
 
   /// Whether it did it.
   Future<bool> ask(String what, [String name = '']) async {

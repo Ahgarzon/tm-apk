@@ -361,6 +361,7 @@ class Phone:
     def __init__(self, name, kind, system):
         self.private = PRIVATE / name
         self.private.mkdir(parents=True)
+        self.log = self.private / 'app.log'
         installed = lambda: next((x for x in json.loads(simctl('list', 'runtimes', '--json'))['runtimes']
                                   if x['isAvailable'] and x['version'].startswith(system) and 'iOS' in x['name']), None)
         if not installed():
@@ -411,7 +412,7 @@ class Phone:
 
     def launch(self):
         """Opens the app, or brings it back if it was open."""
-        said = simctl('launch', f'--stdout={self.private / "app.log"}', f'--stderr={self.private / "app.log"}', self.id, BUNDLE,
+        said = simctl('launch', f'--stdout={self.log}', f'--stderr={self.log}', self.id, BUNDLE,
                       '-AppleLanguages', '(es-CO)', '-AppleLocale', 'es_CO')
         return int(said.split(':')[1])
 
@@ -501,6 +502,8 @@ def walk_on(name, kind, system):
         ear = listen(phone.private)
         problem = phone.walk()
         report = json.loads((phone.folder / 'report.json').read_text(encoding='utf-8'))
+        if name == 'large' and not problem:
+            problem = guide(phone, report)
         for step in report['steps']:
             if step.get('mouth'):
                 step['heard'] = heard(phone.private, step['mouth'][0][0] / 1000, step['mouth'][-1][0] / 1000)
@@ -524,6 +527,44 @@ def walk_on(name, kind, system):
     return code
 
 
+def guide(phone, report):
+    """The app once more, on a phone whose ear opens: the guide of a place while Boro waits for his name."""
+    folder, library = WORK / 'ear', WORK / 'ear/ear.dylib'
+    folder.mkdir(exist_ok=True)
+    target = ('-target', f'{platform.machine()}-apple-ios15.6-simulator')
+    must('The ear did not compile', 'ear', 'xcrun', '--sdk', 'iphonesimulator', 'clang', *target, '-c',
+         BUILDER / 'ios_listener/ear.c', '-o', folder / 'ear.o')
+    must('The ear did not compile', 'ear', 'xcrun', '--sdk', 'iphonesimulator', 'swiftc', *target, '-parse-as-library', '-module-name',
+         'Ear', '-emit-library', BUILDER / 'ios_listener/ear.swift', folder / 'ear.o', '-o', library)
+    simctl('terminate', phone.id, BUNDLE)
+    for old in phone.folder.iterdir():
+        old.unlink()
+    (phone.folder / 'outside').write_text('guide')
+    phone.log = phone.private / 'guide.log'
+    os.environ['SIMCTL_CHILD_DYLD_INSERT_LIBRARIES'] = str(library)
+    try:
+        problem = phone.walk(limit=6 * 60)
+    finally:
+        del os.environ['SIMCTL_CHILD_DYLD_INSERT_LIBRARIES']
+    more = json.loads((phone.folder / 'report.json').read_text(encoding='utf-8'))
+    for step in more['steps']:
+        if step.get('sounds'):
+            since, again, until = (x / 1000 for x in step['sounds'])
+            step['heard'] = heard(phone.private, again, until)
+            step['closings'] = sum(x['what'] == 'session' and not x['open'] and since <= x['at'] <= until for x in told(phone.log))
+            if step['closings'] and step['ok']:
+                step.update(ok=False, problem=f'he closed the sound of the app {step["closings"]} times under the guide')
+    for part in ('steps', 'pictures', 'errors'):
+        report[part] += more[part]
+    report['finished'] = report['finished'] and more['finished']
+    return problem
+
+
+def told(log):
+    """What builder/ios_listener writes among the words of the app."""
+    return [json.loads(x) for x in log.read_text(encoding='utf-8', errors='replace').splitlines() if x.startswith('{"at":')]
+
+
 def waits(kind, system):
     """The part of the app that waits for the name of Boro, while the guide of a place sounds."""
     folder, app, bundle = WORK / LISTENER, WORK / LISTENER / 'Listener.app', 'com.tourmapsgo.listener'
@@ -535,7 +576,7 @@ def waits(kind, system):
         must('The pretended Flutter did not compile', LISTENER, *compiler, '-module-name', 'Flutter', '-emit-module',
              '-emit-library', '-static', BUILDER / 'ios_listener/flutter.swift', '-o', folder / 'libFlutter.a')
         must('The listener did not compile', LISTENER, *compiler, '-module-name', 'Listener', BUILDER / 'ios_listener/probe.swift',
-             APP / 'ios/Runner/TourmapsLocalVoice.swift', '-lFlutter', '-o', app / 'Listener')
+             BUILDER / 'ios_listener/ear.swift', APP / 'ios/Runner/TourmapsLocalVoice.swift', '-lFlutter', '-o', app / 'Listener')
         hum(app / 'guide.wav', 60)
         (app / 'Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': bundle, 'CFBundleExecutable': 'Listener', 'CFBundleName': 'Listener', 'CFBundleVersion': '1',
@@ -571,8 +612,8 @@ def waited(folder, problem=None):
     A simulator only cuts the sound for a moment when its session closes: an iPhone stops for good all that
     sounds in the app (Apple's reference of setActive). So each closing counts, and not only what was heard.
     """
-    log, lines, bad = folder / 'app.log', [], [problem] if problem else []
-    app = [json.loads(x) for x in log.read_text(encoding='utf-8', errors='replace').splitlines() if x[:1] == '{'] if log.is_file() else []
+    lines, bad = [], [problem] if problem else []
+    app = told(folder / 'app.log') if (folder / 'app.log').is_file() else []
     session, when = [x for x in app if x['what'] == 'session'], {x.get('event', x['what']): {} for x in app}
     for line in app:
         when[line.get('event', line['what'])][line['what']] = line
@@ -584,7 +625,10 @@ def waited(folder, problem=None):
     for event, meaning in {'turn': 'one of its turns ends', 'error': 'the recognizer fails', 'covered': 'the notifications cover the app',
                            'place': 'a place takes the microphone', 'leave': 'the app leaves the screen'}.items():
         since, until = (when.get(event, {}).get(x) for x in ('leave' if event == 'leave' else 'during', 'after'))
-        if not since or not until and event != 'leave':
+        # In the first three it also has to open again.
+        again = event in ('place', 'leave') or since and until and any(
+            x.get('type') == 'ready' and since['at'] <= x['at'] <= until['at'] for x in app)
+        if not since or not until and event != 'leave' or not again:
             tell(False, event, 'not seen', f'nobody saw what happens when {meaning}')
             continue
         closed = sum(not x['open'] and since['at'] <= x['at'] <= (until['at'] if until else math.inf) for x in session)

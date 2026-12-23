@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mapa_turistico/main.dart' show MyApp;
 import 'package:mapa_turistico/services/tourmaps_local_voice.dart';
+import 'package:mapa_turistico/services/tourmaps_wake_status.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'device_kit.dart';
@@ -37,8 +38,10 @@ Future<void> main() async {
     TourmapsLocalVoice.instance.events.listen((event) {
       if (event['type'] == 'error') Ear.deaf = event['code'] == 'on-device-language-unavailable';
     });
+    walk.service.guide = walk.outside.guide;
     runApp(const MyApp());
-    await _Tour(walk, store).run();
+    final tour = _Tour(walk, store);
+    await (walk.outside.guide ? walk.step('guide', tour.guide) : tour.run());
     await walk.finish();
   }, (error, stack) => Walk.failed(error, stack, 'zone'),
       zoneSpecification: ZoneSpecification(print: (self, parent, zone, line) {
@@ -113,6 +116,28 @@ class _Tour {
     }
     await walk.until('he is quiet', () => !_speaking);
     await walk.pause(.5);
+  }
+
+  /// The guide of a place, from its start until his ear has closed and opened
+  /// again under it: that happens every 45 s while he waits for his name.
+  Future<void> guide() async {
+    var turns = 0;
+    final ear = TourmapsLocalVoice.instance.events.listen((event) {
+      if (event['type'] == 'ready') turns++;
+    });
+    bool sounds() => walk.seen(find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Pausar audio guía'));
+    await walk.until('the guide of the place sounds', sounds, seconds: 90);
+    await walk.until('he waits for his name', () => TourmapsWakeStatus.state.value == TourmapsWakeState.listening, seconds: 30);
+    await walk.picture('guide');
+    int now() => DateTime.now().millisecondsSinceEpoch;
+    final from = now(), before = turns;
+    await walk.until('his ear opens again', () => turns > before, seconds: 60);
+    final again = now();
+    await walk.pause(6);
+    walk.note('sounds', [from, again, now()]);
+    await walk.picture('guide-goes-on');
+    await ear.cancel();
+    if (!sounds()) throw StateError('the guide stopped');
   }
 
   Future<void> run() async {

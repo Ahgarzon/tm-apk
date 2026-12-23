@@ -165,20 +165,23 @@ class Hearing(unittest.TestCase):
 
 class Listener(unittest.TestCase):
     """What the phone wrote down while the guide of a place sounded, from second 1000 on."""
-    def judged(self, closes=('place', 'leave'), options=0x29, silent=()):
+    def judged(self, closes=('place', 'leave'), options=0x29, silent=(), deaf=()):
         app, now, sound = [{'what': 'session', 'open': True, 'options': options, 'at': 1000}], 1000, []
         for event in ('turn', 'error', 'covered', 'place', 'leave'):
             app.append({'what': 'leave' if event == 'leave' else 'during', 'at': now, 'guide': now - 1000,
                         **({} if event == 'leave' else {'event': event})})
             if event in closes:
                 app.append({'what': 'session', 'open': False, 'options': options, 'at': now + .5})
+            if event not in deaf:
+                app.append({'what': 'listener', 'type': 'ready', 'at': now + 1})
             now += 2
             if event != 'leave':
                 app.append({'what': 'after', 'event': event, 'at': now, 'guide': now - 1000})
             sound += [event not in silent]
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
-            (folder / 'app.log').write_text('\n'.join(['not one of its lines', *map(json.dumps, app)]))
+            (folder / 'app.log').write_text('\n'.join(
+                ['not one of its lines', *(json.dumps(x, sort_keys=True) for x in app)]))
             simulators.hum(folder / 'guide.wav', 2)
             with wave.open(str(folder / 'guide.wav')) as file:
                 note = file.readframes(file.getnframes())
@@ -186,7 +189,7 @@ class Listener(unittest.TestCase):
             (folder / 'sound.pcm').write_bytes(b''.join(note if x else bytes(len(note)) for x in sound))
             lines, code = simulators.waited(folder)
             (folder / 'sound.txt').unlink()
-            self.assertEqual(sum('was not recorded' in x for x in simulators.waited(folder)[0]), 3)
+            self.assertEqual(sum('was not recorded' in x for x in simulators.waited(folder)[0]), 3 - len(deaf))
             return lines, code
 
     def test_well_when_nothing_else_loses_its_sound(self):
@@ -197,9 +200,35 @@ class Listener(unittest.TestCase):
     def test_not_well_when_somebody_does(self):
         for wrong, name in (({'closes': ('turn', 'place', 'leave')}, 'turn'), ({'closes': ('error', 'place', 'leave')}, 'error'),
                             ({'silent': ('covered',)}, 'covered'), ({'closes': ('leave',)}, 'place'), ({'closes': ('place',)}, 'leave'),
-                            ({'options': 0x28}, 'music'), ({'options': 0x2d}, 'headset')):
+                            ({'deaf': ('turn',)}, 'turn'), ({'options': 0x28}, 'music'), ({'options': 0x2d}, 'headset')):
             lines, code = self.judged(**wrong)
             self.assertEqual((code, [x.split()[1] for x in lines if x.startswith('BAD')]), (1, [name]), lines)
+
+    def test_in_the_whole_app_his_ear_never_closes_the_sound_under_a_guide(self):
+        for closes, code in (([], 0), ([990, 1100], 0), ([1020], 1)):  # before it, after it and under it
+            with tempfile.TemporaryDirectory() as name, mock.patch.object(simulators, 'WORK', Path(name)), \
+                    mock.patch.object(simulators, 'must'), mock.patch.object(simulators, 'simctl') as simctl:
+                phone = Pretended(Path(name) / 'walk')
+                phone.private = phone.log = Path(name)
+                phone.id = 'phone'
+                phone.folder.mkdir()
+                (phone.folder / '001.done').write_text('yes')  # of the walk before
+
+                def walk(limit):
+                    self.assertEqual([x.name for x in phone.folder.iterdir()], ['outside'])
+                    self.assertTrue(os.environ['SIMCTL_CHILD_DYLD_INSERT_LIBRARIES'].endswith('ear.dylib'))
+                    phone.log.write_text('\n'.join(['words of the app'] + [
+                        json.dumps({'at': at, 'open': False, 'what': 'session'}) for at in closes]))
+                    (phone.folder / 'report.json').write_text(json.dumps(
+                        {**REPORT, 'steps': [{**STEP, 'name': 'guide', 'sounds': [1000000, 1045000, 1051000]}]}))
+                    return None
+
+                phone.walk, report = walk, json.loads(json.dumps(REPORT))
+                self.assertIsNone(simulators.guide(phone, report))
+            simctl.assert_called_once_with('terminate', 'phone', simulators.BUNDLE)
+            self.assertNotIn('SIMCTL_CHILD_DYLD_INSERT_LIBRARIES', os.environ)
+            self.assertEqual([x['name'] for x in report['steps']], ['map', 'guide'])
+            self.assertEqual(simulators.summary(report)[1], code, closes)
 
     def test_not_well_when_nobody_saw_it(self):
         with tempfile.TemporaryDirectory() as folder:
