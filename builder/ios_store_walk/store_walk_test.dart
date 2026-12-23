@@ -102,7 +102,9 @@ class _StoreTour {
     }, seconds: 90);
     await walk.hope('Boro is on the map', () => walk.seen(_named('BoroMapButton')), seconds: 30);
     await walk.step('mapa', _map);
-    // Before any page with a dark bar: the map keeps the white clock of those.
+    await walk.step('boro-saludo', _greeting);
+    // When the audio guide of the map is over, and before any page with a dark
+    // bar: the map keeps the white clock of those.
     await walk.step('categoria', _category);
     await walk.step('menu', () async {
       await walk.tap(find.byIcon(Icons.menu_rounded));
@@ -110,7 +112,6 @@ class _StoreTour {
       await walk.shoot('menu', times: 1, logo: true);
       await walk.tap(find.byIcon(Icons.menu_rounded));
     });
-    await walk.step('boro-saludo', _greeting);
     await walk.step('boro-respuesta', () => _answer('boro-respuesta', '¿Qué es la Torre del Reloj?', 'es'));
     await walk.step('boro-cerca', () => _answer('boro-cerca', '¿Qué puedo visitar cerca de mí?', 'es'));
     await walk.step('ruta', _route);
@@ -154,7 +155,7 @@ class _StoreTour {
       await walk.open(() => const PantallaDescargaOffline());
       await walk.pause(3);
       await walk.shoot('descargar-aviso', times: 1);
-      if (walk.seen(find.text('AHORA NO'))) await walk.tap(find.text('AHORA NO'));
+      if (walk.seen(find.text('AHORA NO'))) walk.navigator.pop(); // that button leaves the page as well
       await walk.whenDrawn(after: 1);
       await walk.tap(find.text('DESCARGAR MAPAS OFFLINE DE OTRAS CIUDADES'));
       await walk.whenDrawn(after: 1.5);
@@ -301,11 +302,14 @@ class _StoreTour {
     await walk.whenDrawn(after: 5);
     await walk.shoot('semana-santa-recorrido', times: 2);
     await walk.home();
+    await walk.open(() => TourmapsColors(child: TourmapsWhatsappScreen(client: _client)));
+    await walk.whenDrawn();
+    await walk.home();
     for (final (day, name) in [(DiaProcesion.viernes, 'viernes'), (DiaProcesion.jueves, 'jueves')]) {
       JuntaRouteState.show(day);
       await walk.pause(4);
       await Handset.fit(Handset.maps.first, walk.tester.getSize(find.byType(TourmapsAppleMap).first),
-          [for (final corner in JuntaRouteState.geometry) (corner.latitude, corner.longitude)], top: 150);
+          [for (final corner in JuntaRouteState.geometry) (corner.latitude, corner.longitude)], top: 10);
       await walk.pause(4);
       await walk.shoot('semana-santa-mapa-$name', times: 2, logo: true);
     }

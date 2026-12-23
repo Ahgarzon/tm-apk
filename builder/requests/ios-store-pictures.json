@@ -6,14 +6,20 @@
       "ipad"
     ],
     "xcode-27": [
-      "ipad",
-      "iphone"
+      "iphone",
+      "ipad"
     ]
   },
-  "screens": [],
+  "screens": [
+    "boro-saludo",
+    "categoria",
+    "menu",
+    "semana-santa-mapa",
+    "descargar"
+  ],
   "questions": {
-    "macos-15": 4,
-    "xcode-27": 4
+    "macos-15": 0,
+    "xcode-27": 0
   },
   "wait": 25,
   "finish": false
