@@ -445,8 +445,10 @@ def cities(visit):
     visit.back_to_map()
     visit.press('Ciudades', wait=25)
     visit.burst('ciudades-arriba', 8, 2)  # its cover changes
-    visit.drag(.5, .8, .5, .68)  # further down there are cities without a photograph
-    visit.burst('ciudades-1', 3)
+    for number in range(1, 5):
+        visit.drag(.5, .8, .5, .5)
+        time.sleep(12)
+        visit.burst(f'ciudades-{number}', 3)
 
 
 def popayan(visit):
