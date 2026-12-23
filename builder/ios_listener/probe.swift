@@ -45,25 +45,22 @@ final class Messenger: FlutterBinaryMessenger {}
         }
         ask("configure", ["locale": "es-CO", "wakeOnly": true])
         await waits()
-        await rest(36)
-        await during("turn") { await waits(asking: false) }
-        await during("error") {
-            Ear.heard?(nil, NSError(domain: "kAFAssistantErrorDomain", code: 1110))
+        await rest(1)
+        await guide.seek(to: .zero)
+        guide.playImmediately(atRate: 1)
+        await rest(1)
+        for event in ["open", "closed", "again"] {
+            if event == "closed" { ask("stop") }
+            if event == "again" { await waits() }
             await rest(1)
-            await waits()
+            let route = AVAudioSession.sharedInstance().currentRoute
+            say("during", ["event": event, "guide": guide.currentTime().seconds, "volume": AVAudioSession.sharedInstance().outputVolume,
+                           "out": route.outputs.map { $0.portType.rawValue }, "in": route.inputs.map { $0.portType.rawValue }])
+            await rest(3)
+            say("after", ["event": event, "guide": guide.currentTime().seconds])
         }
-        await during("covered") {
-            NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: UIApplication.shared)
-            Ear.covered = true
-            ask("stop")
-            await rest(2)
-            Ear.covered = false
-            await waits()
-        }
-        // The page of a place takes the microphone away before it plays.
-        await during("place") { ask("stop") }
         guide.pause()
-        await waits()
+        ask("stop")
         say("leave")
     }
 }

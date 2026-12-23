@@ -76,7 +76,7 @@ MACS = {
 # sound arrives in pieces, and with the microphone open it stops answering and closes the whole app.
 LISTENER = 'listener'
 GUIDE = 'guide'
-MACS['macos-26-intel'] = ('26.6', {**{k: v for k, v in MACS['macos-26'][1].items() if k not in (LISTENER, GUIDE)},
+MACS['macos-26-intel'] = ('26.6', {**{k: v for k, v in MACS['macos-26'][1].items() if k != GUIDE},
                                    'tablet': ('iPad mini (A17 Pro)', '26.5')})
 STORE = 'store-checks'
 HEARING = 'hearing'
@@ -561,7 +561,67 @@ def told(log):
     return [json.loads(x) for x in log.read_text(encoding='utf-8', errors='replace').splitlines() if x.startswith('{"at":')]
 
 
+VARIANTS = {'old': '[.defaultToSpeaker, .allowBluetooth]', 'new': '[.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]',
+            'mix': '[.defaultToSpeaker, .allowBluetooth, .mixWithOthers]', 'a2dp': '[.defaultToSpeaker, .allowBluetoothA2DP]',
+            'speaker': '[.defaultToSpeaker]', 'both': '[.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]'}
+
+
 def waits(kind, system):
+    # An experiment: with which options is the guide heard while the listener is open?
+    folder = WORK / LISTENER
+    compiler = ('xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-parse-as-library', '-I', folder, '-L', folder,
+                '-target', f'{platform.machine()}-apple-ios15.6-simulator')
+    folder.mkdir(parents=True)
+    must('The pretended Flutter did not compile', LISTENER, *compiler, '-module-name', 'Flutter', '-emit-module',
+         '-emit-library', '-static', BUILDER / 'ios_listener/flutter.swift', '-o', folder / 'libFlutter.a')
+    real = (APP / 'ios/Runner/TourmapsLocalVoice.swift').read_text(encoding='utf-8')
+    hum(folder / 'guide.wav', 60)
+    for name, options in VARIANTS.items():
+        app = folder / f'{name}.app'
+        app.mkdir()
+        changed, times = re.subn(r'options: \[\.defaultToSpeaker, [^\]]*\]', 'options: ' + options, real)
+        if times != 1:
+            raise RuntimeError('The options are not where they were')
+        (folder / f'{name}.swift').write_text(changed, encoding='utf-8')
+        must('The listener did not compile', LISTENER, *compiler, '-module-name', 'Listener', BUILDER / 'ios_listener/probe.swift',
+             BUILDER / 'ios_listener/ear.swift', folder / f'{name}.swift', '-lFlutter', '-o', app / 'Listener')
+        shutil.copy(folder / 'guide.wav', app / 'guide.wav')
+        (app / 'Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': f'com.tourmapsgo.{name}', 'CFBundleExecutable': 'Listener', 'CFBundleName': 'Listener', 'CFBundleVersion': '1',
+            'CFBundleShortVersionString': '1', 'CFBundlePackageType': 'APPL', 'MinimumOSVersion': '15.6', 'UIDeviceFamily': [1],
+            'UILaunchScreen': {}, 'NSMicrophoneUsageDescription': 'x', 'NSSpeechRecognitionUsageDescription': 'x'}))
+        must('The listener could not be signed', LISTENER, 'codesign', '--force', '--sign', '-', app)
+    phone = Phone(LISTENER, kind, system)
+    for name in VARIANTS:
+        simctl('install', phone.id, folder / f'{name}.app')
+        simctl('privacy', phone.id, 'grant', 'microphone', f'com.tourmapsgo.{name}')
+    quiet('devices', 'system_profiler', 'SPAudioDataType')
+    ear = listen(phone.private)
+    time.sleep(3)
+    for turn in range(4):
+        for name in random.sample(list(VARIANTS), len(VARIANTS)):
+            log = phone.private / f'{name}-{turn}.log'
+            started = time.monotonic()
+            simctl('launch', f'--stdout={log}', f'--stderr={log}', phone.id, f'com.tourmapsgo.{name}')
+            while '"leave"' not in log.read_text(encoding='utf-8', errors='replace') and time.monotonic() - started < 60:
+                time.sleep(.5)
+            simctl('terminate', phone.id, f'com.tourmapsgo.{name}')
+            time.sleep(1)
+    ear.send_signal(signal.SIGINT)
+    ear.wait(30)
+    quiet('listener/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '12m', '--style', 'compact',
+          '--predicate', 'subsystem == "com.apple.coreaudio" or subsystem == "com.apple.avfaudio" or subsystem == "com.apple.coremedia"', limit=300)
+    for name in VARIANTS:
+        for turn in range(4):
+            app, when = told(phone.private / f'{name}-{turn}.log'), {}
+            for x in app:
+                when.setdefault(x.get('event'), {})[x['what']] = x
+            print(f'{name:<8} {turn}', *(f'{event}: silent ' + (f'{silence(phone.private, when[event]["during"]["at"], when[event]["after"]["at"]):.2f}'
+                  if when.get(event, {}).get('after') else '-') + ' of 3 s |' for event in ('open', 'closed', 'again')))
+    return 0
+
+
+def waits_before(kind, system):
     """The part of the app that waits for the name of Boro, while the guide of a place sounds."""
     folder, app, bundle = WORK / LISTENER, WORK / LISTENER / 'Listener.app', 'com.tourmapsgo.listener'
     phone = ear = problem = None
