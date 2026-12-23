@@ -299,6 +299,14 @@ class Checks(unittest.TestCase):
             self.assertIsNone(driver.answer(early, {send.label}, question))
         self.assertIsNone(driver.answer([send, said], {said.label}, question))
 
+    def test_a_map_still_to_be_drawn_is_black(self):
+        size = (40).to_bytes(4, 'little')+(3000).to_bytes(4, 'little')
+        dark, light = b'\0\0\0\xff'*60000, b'\xf0\xf0\xf0\xff'*60000
+        for head in (size+bytes(4), size+bytes(8)):  # Android 9 added one more number
+            self.assertAlmostEqual(driver.black(head+dark+light), .5, places=1)
+            self.assertEqual(driver.black(head+light+light), 0)
+        self.assertEqual(driver.black(b''), 1)
+
     def test_the_voice_of_the_phone_is_not_his_own(self):
         visit, seen = types.SimpleNamespace(sound=True), '12-23 09:30:49.000'
         waiting = '12-23 09:30:09.979   622  2609 D NuPlayerDriver: NuPlayerDriver(0x7b62) created, clientPid(6544)\n'

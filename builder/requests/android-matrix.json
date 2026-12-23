@@ -1,5 +1,6 @@
 {
-  "source_commit": "d328ddfda23f3814beb5a1f2bc2c977a533f6a26",
+  "apk_run": "51303420781",
   "guide": "Boro",
-  "question": true
+  "question": true,
+  "devices": "android-12-tableta, android-16-normal"
 }

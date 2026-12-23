@@ -39,7 +39,7 @@ DEVICES = {
     'android-13-oscuro': phone(33, 360, 800, 480, 'Recomiendame un cafe tranquilo', dark=True),
     'android-14-grande-frances': phone(34, 448, 998, 320, 'Que visiter dans le centre', accept=False, language='fr-FR'),
     'android-15-letra-muy-grande': phone(35, 411, 914, 420, 'Quien fue Francisco Jose de Caldas', letters=1.5, dark=True),
-    'android-16-normal': phone(36, 412, 915, 420, 'Que puedo visitar cerca'),
+    'android-16-normal': phone(36, 412, 915, 420, 'Marcame una ruta cerca de mi'),
 }
 
 

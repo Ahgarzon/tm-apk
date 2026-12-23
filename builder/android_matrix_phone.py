@@ -296,6 +296,13 @@ def write(visit, question):
     raise RuntimeError('What is typed does not arrive')
 
 
+def black(raw):
+    """How much of a picture of the screen, as screencap gives it, is plain black: a map still to be drawn is."""
+    width, height = (int.from_bytes(raw[at:at+4], 'little') for at in (0, 4))
+    dots = [raw[at:at+3] for at in range(len(raw)-4*width*height, len(raw), 4*997)] if width and height else []
+    return dots.count(bytes(3))/len(dots) if dots else 1
+
+
 def answer(nodes, before, question):
     """What he says in the chat, or beside the walk that he draws. Nothing while he still thinks."""
     ready = any(node.label in ROUTE or node.enabled and node.label.split('\n')[0] in SEND for node in nodes)
@@ -346,11 +353,18 @@ def ask_guide(visit):
     if not said:
         raise RuntimeError('No answer in 150 seconds')
     visit.result['answer'], visit.result['seconds'] = said[:300], seconds
-    problem = PROBLEM.search(said)
-    visit.told('responde', not problem, f'{seconds} s' if not problem else 'aviso: '+said[:120])
+    problem, words = PROBLEM.search(said), f'{seconds} s'
     drawn = any(node.label in ROUTE for node in phone.look())  # he reads the walk out loud on its own map
     if drawn:
-        time.sleep(8)
+        while (hidden := black(phone.ask('exec-out', 'screencap')) > .2) and time.monotonic()-begun < seconds+45:
+            time.sleep(1)
+        after = round(time.monotonic()-begun)-seconds
+        words += f', y el mapa de la caminata {after} s después' if not hidden else ', pero el mapa de la caminata sigue negro'
+        visit.picture('caminata')
+        problem = problem or hidden
+    visit.told('responde', not problem, 'aviso: '+said[:120] if PROBLEM.search(said) else words)
+    if drawn:
+        time.sleep(max(0, 8-after))
     elif phone.until(lambda nodes: any(SPEAKING.search(node.label) for node in nodes), 20):
         visit.picture('hablando')
         time.sleep(8)
