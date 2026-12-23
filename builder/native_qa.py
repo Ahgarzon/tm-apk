@@ -338,11 +338,13 @@ class Phone:
         self.ask('shell', 'input', 'tap', str(node.x), str(node.y))
 
     def press(self, node):
-        """The button of a question that closes: a second tap would land on what is behind, and there it opens the chat."""
+        """The button of a question that closes: a second tap would land on what is behind, and there it opens the chat.
+        On a slow phone it is still there for seconds, further down, and a screen that could not be read tells nothing."""
         self.tap(node)
         for _ in range(5):
             time.sleep(1)
-            if node not in self.look():
+            nodes = self.look()
+            if nodes and all(seen._replace(box=node.box) != node for seen in nodes):
                 return
 
     def picture(self):

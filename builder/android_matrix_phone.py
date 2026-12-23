@@ -170,7 +170,7 @@ class Visit:
 
     def __init__(self, phone, name, device, plan, *asides):
         self.phone, self.device, self.plan, self.sound = phone, device, plan, None
-        self.guide, self.questions_before = plan['guide'], 0
+        self.guide, self.questions_before, self.launcher_draws = plan['guide'], 0, False
         self.result = {'name': name, 'device': device, 'checks': {}, 'notes': [], 'asides': [*asides], 'pictures': [],
                        'buttons': {}, 'calls': {}}
 
@@ -203,7 +203,9 @@ class Visit:
         # Whatever the screen was, it must not call him by the old name nor hide the buttons of the phone.
         for label in other_name(nodes, self.guide):
             self.result['notes'].append(f'«{label[:160]}» en {name}')
-        boxes = {node.box for node in nodes if BUTTONS.match(node.id)}
+        buttons = [node for node in nodes if BUTTONS.match(node.id)]
+        self.launcher_draws |= any('launcher' in node.id for node in buttons)
+        boxes = {node.box for node in buttons}
         for _ in range(2 if boxes else 0):  # the first time the bar may be changing its colour
             screen = self.phone.ask('exec-out', 'screencap')
             seen = [contrast(screen, box) for box in boxes]
@@ -459,7 +461,8 @@ def answers_to_his_name(visit, check, go):
         if len(took) >= len(VOICES) and cut < len(took):
             break
         go(visit)
-        since = visit.phone.shell("date '+%m-%d %H:%M:%S.000'")
+        # Up to Android 11 the log writes once a line that repeats, until somebody writes another: 1138 cuts looked like none.
+        since = visit.phone.shell("log -t Matrix call; date '+%m-%d %H:%M:%S.000'")
         took.append(visit.sound.say(voice) or 'nada')
         lines = len(CUT.findall(visit.phone.shell(f"logcat -d -b main -T '{since}'", timeout=120)))
         if visit.phone.until(visit.chat, 12):
@@ -700,8 +703,12 @@ def buttons_in_sight(visit):
         return visit.told('botones', None, 'se maneja con gestos')
     seen = visit.result['buttons']
     lost = [name for name in seen if seen[name] < 3]
-    return visit.told('botones', bool(seen) and not lost, 'no aparecieron' if not seen else '' if not lost else
-                      f'no se distinguen en {len(lost)} de {len(seen)} capturas, desde {lost[0]} ({seen[lost[0]]} a 1)')
+    # A launcher puts them on a strip of its own and picks their colour by the theme of the phone, whatever the app asks
+    # for (NavbarButtonsViewController.java): it is told, and it does not count against the app.
+    return visit.told('botones', None if lost and visit.launcher_draws else bool(seen) and not lost,
+                      'no aparecieron' if not seen else '' if not lost else
+                      f'no se distinguen en {len(lost)} de {len(seen)} capturas, desde {lost[0]} ({seen[lost[0]]} a 1)'
+                      + ('. Los pinta el lanzador del teléfono, no la app' if visit.launcher_draws else ''))
 
 
 def health(visit):

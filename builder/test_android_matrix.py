@@ -243,6 +243,11 @@ class Screens(unittest.TestCase):
         with FakePhone(allow, allow, allow, MAP, CHAT) as phone:
             native_qa.Phone.press(phone, allow[0])
             self.assertEqual((phone.touched, phone.look()), (['permission_allow_button'], CHAT))
+        # Android 11: the notice was still going down, and a second tap opened the passport that was behind.
+        lower = [allow[0]._replace(box=(0, 900, 100, 950))]
+        with FakePhone(allow, lower, [], lower, MAP, CHAT) as phone:
+            native_qa.Phone.press(phone, allow[0])
+            self.assertEqual((phone.touched, phone.look()), (['permission_allow_button'], CHAT))
 
     def test_a_chat_opened_by_mistake_is_closed(self):
         with FakePhone(CHAT, MAP) as phone:
@@ -451,11 +456,13 @@ class PhoneButtons(unittest.TestCase):
         self.assertEqual(self.look(None, (0, 0, 0)), {'good': False, 'detail': 'no aparecieron'})
         self.assertIsNone(self.look(None, (0, 0, 0), buttons=False)['good'])
 
-    def test_the_ones_that_the_launcher_draws_on_android_15_count_too(self):
-        # Its colours by night, over the white of the app: they were there and could hardly be seen.
-        faint = self.look((140, 141, 145), (197, 198, 208), drawn_by='com.google.android.apps.nexuslauncher')
-        self.assertEqual(faint, {'good': False,
-                                 'detail': 'no se distinguen en 1 de 1 capturas, desde 01-saludo-0 (2.0 a 1)'})
+    def test_the_ones_that_the_launcher_draws_on_android_15_are_told_and_do_not_count(self):
+        # Its colours by night, over the white of the app. Asking for dark ones did not move a point of the picture.
+        launcher = 'com.google.android.apps.nexuslauncher'
+        self.assertEqual(self.look((140, 141, 145), (197, 198, 208), drawn_by=launcher), {
+            'good': None, 'detail': 'no se distinguen en 1 de 1 capturas, desde 01-saludo-0 (2.0 a 1). '
+                                    'Los pinta el lanzador del teléfono, no la app'})
+        self.assertEqual(self.look((0, 0, 0), (255, 255, 255), drawn_by=launcher), {'good': True, 'detail': ''})
 
 
 class PhoneWithEars(FakePhone):
@@ -463,7 +470,7 @@ class PhoneWithEars(FakePhone):
 
     def __init__(self, hears, log=''):
         super().__init__([])
-        self.hears, self.log = dict(hears), log
+        self.hears, self.log, self.marked = dict(hears), log, False
         self.ask()
 
     def ask(self, *_, **__):  # the button to go back
@@ -479,7 +486,9 @@ class PhoneWithEars(FakePhone):
         return '3.1'
 
     def shell(self, command, **_):
-        return self.log if command.startswith('logcat') else ''
+        # As Android 11 does: a line that repeats is not written again until somebody else writes one.
+        marked, self.marked = self.marked, command.startswith('log -t ')
+        return self.log if command.startswith('logcat') and marked else ''
 
 
 class HisName(unittest.TestCase):
