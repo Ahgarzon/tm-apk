@@ -1,0 +1,54 @@
+name: TourMaps iPhone store walk check
+# Reads the walk with the analyzer on a Linux machine, that is there at once,
+# so that a Mac does not spend ten minutes to find a wrong name.
+on:
+  push:
+    branches: ['claude/boro-publico-tienda-iphone']
+    paths: ['builder/ios_store_walk/**', '.github/workflows/ios-store-pictures-check.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ios-store-walk-check
+  cancel-in-progress: true
+jobs:
+  read:
+    if: github.actor_id == '114458437' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Get only this public builder, pinned to this workflow revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          echo "SOURCE_COMMIT=$(python3 -c "import json; print(json.load(open('builder/requests/ios-store-pictures.json'))['source_commit'])")" >> "$GITHUB_ENV"
+      - id: source
+        name: Get exactly that commit of the private app
+        env:
+          TOURMAPS_SOURCE_SSH_KEY: ${{ secrets.TOURMAPS_SOURCE_SSH_KEY }}
+        run: python3 builder/app_tests.py source
+      - name: Reuse Flutter and the public packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/app-tests-tools
+          key: ${{ steps.source.outputs.tools }}
+          restore-keys: ${{ steps.source.outputs.flutter }}
+      - name: Install what the cache did not bring
+        run: python3 builder/app_tests.py tools
+      - name: Read the walk
+        # The place and the kind of each fault are enough here; the whole text could name private code.
+        run: |
+          set -uo pipefail
+          app="$RUNNER_TEMP/app-tests/source"
+          mkdir -p "$app/integration_test"
+          cp builder/ios_store_walk/*.dart "$app/integration_test/"
+          cd "$app"
+          export PUB_CACHE="$HOME/app-tests-tools/pub-cache" PATH="$HOME/app-tests-tools/flutter/bin:$PATH"
+          dart analyze --format=machine integration_test > "$RUNNER_TEMP/walk.txt" 2>&1
+          grep -c '|' "$RUNNER_TEMP/walk.txt" || true
+          grep -E '^(ERROR|WARNING)\|' "$RUNNER_TEMP/walk.txt" | awk -F'|' '{n=split($4, p, "/"); print $1, $3, p[n] ":" $5 ":" $6}' | tee "$RUNNER_TEMP/faults.txt"
+          ! grep -q '^ERROR' "$RUNNER_TEMP/faults.txt"
