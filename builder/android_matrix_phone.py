@@ -1,0 +1,564 @@
+"""One phone of the matrix: TourMaps installed, used and updated on one emulator as a visitor would.
+
+Nothing is published. The public log only gets fixed words. Pictures and the
+result go to an artifact; the complete private log travels encrypted.
+"""
+import array
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+from xml.etree import ElementTree
+
+import build as b
+from android_matrix import DEVICES, open_sealed, sealing_key
+from native_qa import (PACKAGE, Phone, asked, crash_labels, on_map, other_name, reach_map, screen_reader,
+                       target_crash_output, wait_until_booted, writing_field)
+
+ACTIVITY = PACKAGE + '/com.gopluss.tourmapsgo.MainActivity'
+OUT = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'android-matrix'  # the only folder that is uploaded
+PREFERENCES = f'/data/data/{PACKAGE}/shared_prefs/FlutterSharedPreferences.xml'
+LIST = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!'  # how the app's storage marks a list
+HISTORY = 'flutter.tourmaps.guest.history.v1'
+SEND, SPEAKING = ('Enviar', 'Send', 'Envoyer'), re.compile('está hablando|is speaking|parle')
+BACK = ('Volver', 'Back', 'Retour')
+OLDER = ('Ver lo que hablamos antes', 'See our earlier conversation', 'Voir notre conversation précédente')
+LISTENING = ('Escuchando', 'Listening', 'Écoute')
+PROBLEM = re.compile(  # the texts of the app for a question without an answer
+    'no está disponible|Se perdió la conexión|tardó más de lo normal|Hay muchas consultas|límite de consultas|cupo '
+    'semanal|no quedó confirmada|no llegó completo|llegó incompleta|is not available|connection to .* dropped|took '
+    'longer than usual|many questions right now|question limit|weekly allowance|could not be confirmed|did not arrive '
+    'complete|arrived incomplete|n’est pas disponible|connexion avec .* perdue|plus de temps que prévu|beaucoup de '
+    'demandes|limite de questions|quota hebdomadaire|n’a pas été confirmé|n’est pas arrivé en entier|arrivée incomplète')
+
+
+# ---- The emulator ----
+
+def create(device, env):
+    """A phone with the screen, memory and Android of its row."""
+    sdk, image = Path(env['ANDROID_HOME']), f"system-images;android-{device['api']};google_apis;x86_64"
+    manager = sdk / 'cmdline-tools/latest/bin'
+    b.run('emulator-sdk', [manager / 'sdkmanager', 'emulator', 'platform-tools', 'platforms;android-36',
+                           'build-tools;36.0.0', image], env=env)
+    b.run('ephemeral-kvm-permission', ['sudo', '-n', 'chmod', 'a+rw', '/dev/kvm'])
+    home = b.ROOT / 'avd'
+    home.mkdir(mode=0o700, exist_ok=True)
+    env = {**env, 'ANDROID_AVD_HOME': str(home)}
+    b.run('create-avd', [manager / 'avdmanager', 'create', 'avd', '--name', 'matrix', '--package', image],
+          env=env, data='no\n')
+    pixels = [round(device[side]*device['density']/160) for side in ('width', 'height')]
+    settings = {'hw.lcd.width': pixels[0], 'hw.lcd.height': pixels[1], 'hw.lcd.density': device['density'],
+                'hw.ramSize': device['memory'], 'disk.dataPartition.size': 6 << 30, 'hw.keyboard': 'no',
+                'hw.mainKeys': 'no', 'hw.gps': 'yes', 'hw.audioInput': 'yes', 'hw.audioOutput': 'yes',
+                'skin.name': f'{pixels[0]}x{pixels[1]}', 'skin.path': '_no_skin', 'showDeviceFrame': 'no'}
+    file = home / 'matrix.avd/config.ini'
+    kept = [line for line in file.read_text().splitlines() if line.partition('=')[0].strip() not in settings]
+    file.write_text('\n'.join([*kept, *(f'{name}={value}' for name, value in settings.items())])+'\n')
+    return env
+
+
+def start_sound(env):
+    """Two pretend cables: what the visitor says goes into the phone and what the phone says can be measured."""
+    try:
+        b.run('sound-packages', ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends',
+                                 'pulseaudio', 'pulseaudio-utils'], timeout=180)
+        b.run('sound-server', ['pulseaudio', '--start', '--exit-idle-time=-1'], env=env, timeout=30)
+        for cable in ('visitor', 'speaker'):
+            b.run('sound-cable', ['pactl', 'load-module', 'module-null-sink', 'sink_name='+cable], env=env, timeout=30)
+        b.run('sound-default', ['pactl', 'set-default-sink', 'speaker'], env=env, timeout=30)
+        b.run('sound-default', ['pactl', 'set-default-source', 'visitor.monitor'], env=env, timeout=30)
+        return True
+    except RuntimeError:
+        print('Matrix: this runner has no sound; listening and speaking are not measured here.', flush=True)
+        return False
+
+
+def turn_on(device, env, sound):
+    emulator = subprocess.Popen(
+        [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-no-window',
+         '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-memory', str(device['memory']),
+         '-cores', '2', '-accel', 'on', *(['-audio', 'pa', '-allow-host-audio'] if sound else ['-no-audio'])],
+        env=env, stdout=(b.LOG / 'emulator.log').open('ab'), stderr=subprocess.STDOUT)
+    adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
+    b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=240)
+    wait_until_booted(adb, env, emulator, timeout=480)
+    return emulator, adb
+
+
+def dress(phone, device, emulator):
+    """Language, letters and light of its row. The language needs Android to start again."""
+    phone.ask('root')
+    phone.ask('wait-for-device', timeout=60)
+    for _ in range(20):
+        if phone.shell('id -u') == '0':
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError('This emulator does not let its storage be read')
+    for command in (f"setprop persist.sys.locale {device['language']}", 'setprop sys.boot_completed 0', 'stop'):
+        phone.shell(command)
+    time.sleep(3)
+    phone.shell('start')
+    wait_until_booted(phone.adb, phone.env, emulator, timeout=300)
+    time.sleep(15)
+    for command in ('logcat -G 16M', 'svc power stayon true', 'settings put system screen_off_timeout 1800000',
+                    'wm dismiss-keyguard', 'settings put global hide_error_dialogs 1',
+                    'settings put secure location_mode 3', 'settings put secure location_providers_allowed +gps',
+                    'cmd location set-location-enabled true', f"settings put system font_scale {device['letters']}",
+                    'cmd uimode night '+('yes' if device['dark'] else 'no'), 'settings put system accelerometer_rotation 0',
+                    'settings put system user_rotation 0', 'logcat -c'):
+        phone.shell(command)
+    phone.stand_in_popayan()
+
+
+# ---- What is looked at ----
+
+class Visit:
+    """The checks of one phone. One that fails is told and the rest goes on."""
+
+    def __init__(self, phone, name, device, plan, sound):
+        self.phone, self.device, self.plan, self.sound = phone, device, plan, sound
+        self.guide, self.stops = plan['guide'], 0
+        self.result = {'name': name, 'device': device, 'checks': {}, 'notes': [], 'pictures': []}
+
+    def told(self, check, good, detail=''):
+        """good: True, False, or None when it could not be checked."""
+        self.result['checks'][check] = {'good': good, 'detail': detail}
+        print(f"Matrix: {check} = {'ok' if good else 'NOT CHECKED' if good is None else 'FAILED'}", flush=True)
+        return good
+
+    @contextlib.contextmanager
+    def step(self, check):
+        """A check that is wrong unless its steps say how it went."""
+        try:
+            yield
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            self.picture('fallo-'+check)
+            self.told(check, False, str(error) if isinstance(error, RuntimeError) else 'timeout')
+        else:
+            if check not in self.result['checks']:
+                self.told(check, True)
+
+    def picture(self, name):
+        image = self.phone.picture()
+        if image:
+            file = f"{len(self.result['pictures'])+1:02}-{name}.png"
+            (OUT / file).write_bytes(image)
+            self.result['pictures'].append(file)
+        # Whatever the screen was, it must not call him by the old name.
+        for label in other_name(self.phone.look(), self.guide):
+            self.result['notes'].append(f'«{label[:160]}» en {name}')
+
+    def launch(self):
+        said = self.phone.shell(f'am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {ACTIVITY}',
+                                timeout=120)
+        if 'Error' in said or 'Status:' not in said:
+            raise RuntimeError('The app does not start')
+
+    def pid(self):
+        return self.phone.shell(f'pidof {PACKAGE}')
+
+    def memory(self):
+        """Megabytes that the app holds, or nothing."""
+        found = re.search(r'^\s*TOTAL(?: PSS)?:?\s+(\d+)', self.phone.shell(f'dumpsys meminfo {PACKAGE}'), re.M)
+        return round(int(found[1])/1024) if found else None
+
+    def chat(self, nodes):
+        return writing_field(nodes, self.guide)
+
+    def map(self, nodes):
+        return any(on_map(nodes, self.guide))
+
+    def open_chat(self):
+        portrait, bar = on_map(self.phone.until(lambda nodes: nodes if self.map(nodes) else None, 30) or [], self.guide)
+        if not portrait and not bar:
+            raise RuntimeError('The guide is not on the map')
+        self.phone.tap((portrait or bar)[0])
+        if not self.phone.until(self.chat, 45):
+            raise RuntimeError('The chat did not open')
+
+    def back_to_map(self):
+        """Closes whatever is open, as many times as needed."""
+        for _ in range(4):
+            if self.phone.until(self.map, 6):
+                return
+            self.phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+        self.launch()
+        if not self.phone.until(self.map, 30):
+            raise RuntimeError('The map did not come back')
+
+
+def covered(nodes, guide, width):
+    """Controls of the map that his portrait stands on. Containers as wide as the screen are not controls."""
+    portrait = on_map(nodes, guide)[0]
+    if not portrait:
+        return []
+    left, top, right, bottom = portrait[0].box
+    found = []
+    for node in nodes:
+        a, c, d, e = node.box
+        if (not node.touch or node.box == portrait[0].box or d-a > width*.9 or node.window != portrait[0].window
+                or a <= left and c <= top and d >= right and e >= bottom):
+            continue
+        shared = max(0, min(right, d)-max(left, a)) * max(0, min(bottom, e)-max(top, c))
+        if shared > .1*(d-a)*(e-c):
+            found.append((node.label or node.kind).split('\n')[0][:40])
+    return found
+
+
+def outside(nodes, width, height):
+    """What can be touched but has its centre off the screen."""
+    return [node.label.split('\n')[0][:40] for node in nodes if node.package == PACKAGE and node.touch
+            and not (0 <= node.x <= width and 0 <= node.y <= height)]
+
+
+def install(visit, apk, label, update=False):
+    b.run(label, [*visit.phone.adb, 'install', *(['-r'] if update else []), str(apk)], env=visit.phone.env, timeout=420)
+
+
+def installed(visit):
+    text = visit.phone.shell(f'dumpsys package {PACKAGE}')
+    found = [re.search(pattern, text) for pattern in (r'\bversionCode=(\d+)', r'\bfirstInstallTime=(.+)')]
+    if not all(found):
+        raise RuntimeError('The installed app cannot be read')
+    return [match[1].strip() for match in found]
+
+
+def loud(file):
+    """Seconds with sound in a recording of 16000 samples per second."""
+    samples = array.array('h', file.read_bytes()[:-1 if file.stat().st_size % 2 else None])
+    blocks = [samples[i:i+1600] for i in range(0, len(samples), 1600)]
+    return round(sum(max(map(abs, block), default=0) > 500 for block in blocks)/10, 1)
+
+
+@contextlib.contextmanager
+def recorder(visit):
+    """What comes out of the phone's speaker while something happens."""
+    file = b.ROOT / 'speaker.raw'
+    if not visit.sound:
+        yield file
+        return
+    with file.open('wb') as stream:
+        ear = subprocess.Popen(['parec', '--device=speaker.monitor', '--rate=16000', '--channels=1', '--format=s16le'],
+                               stdout=stream, stderr=subprocess.DEVNULL, env=visit.phone.env)
+        try:
+            yield file
+        finally:
+            ear.terminate()
+            ear.wait(timeout=10)
+
+
+def ask_guide(visit):
+    """One real question, typed and sent, and what he says."""
+    phone, question = visit.phone, visit.device['question']
+    field = phone.until(visit.chat, 20)
+    if not field:
+        raise RuntimeError('There is nowhere to write')
+    phone.tap(field)
+    time.sleep(3)
+    visit.picture('teclado')
+    phone.ask('shell', 'input text '+question.replace(' ', '%s'))
+    time.sleep(1)
+    nodes = phone.look()
+    field = visit.chat(nodes)
+    if not field or question not in field.text:
+        raise RuntimeError('What is typed does not arrive')
+    before = {node.label for node in nodes}
+    button = next((node for node in nodes if node.label.split('\n')[0] in SEND), None)
+    if not button:
+        raise RuntimeError('There is no button to send')
+    if not visit.plan['question']:
+        visit.told('responde', None, 'sin pregunta en esta prueba')
+        return
+    with recorder(visit) as sound:
+        phone.tap(button)
+        begun = time.monotonic()
+
+        def answer(nodes):
+            ready = next((node for node in nodes if node.label.split('\n')[0] in SEND), None)
+            said = [node.label for node in nodes if node.package == PACKAGE and node.label not in before
+                    and question not in node.label and len(node.label) >= 25]
+            return max(said, key=len) if ready and ready.enabled and said else None
+        time.sleep(2)
+        said = phone.until(answer, 150)
+        seconds = round(time.monotonic()-begun)
+        visit.picture('respuesta')
+        if not said:
+            raise RuntimeError('No answer in 150 seconds')
+        visit.result['answer'], visit.result['seconds'] = said[:300], seconds
+        speaking = phone.until(lambda nodes: any(SPEAKING.search(node.label) for node in nodes), 20)
+        if speaking:
+            visit.picture('hablando')
+            time.sleep(8)
+    problem = PROBLEM.search(said)
+    visit.told('responde', not problem, f'{seconds} s' if not problem else 'aviso: '+said[:120])
+    heard = loud(sound) if visit.sound else 0
+    visit.told('habla', bool(speaking) and (heard > 1 or not visit.sound) or (None if problem else False),
+               f'{heard} s de sonido' if visit.sound else 'sin medir el sonido')
+
+
+def call_by_name(visit):
+    """«Boro», said out loud on the map. No question goes to the public assistant."""
+    if not visit.sound or not visit.device['accept'] or visit.guide != 'Boro':
+        return visit.told('oye-boro', None, 'sin micrófono en esta prueba')
+    phone = visit.phone
+    if not phone.until(lambda nodes: any(word in node.label for _, bar in [on_map(nodes, visit.guide)] for node in bar
+                                         for word in LISTENING), 60):
+        return visit.told('oye-boro', False, 'no llegó a escuchar')
+    voices = sorted(Path(__file__).parent.glob('android_matrix_boro*.wav'))
+    for number, voice in enumerate(voices, 1):
+        subprocess.run(['paplay', '--device=visitor', str(voice)], env=phone.env, capture_output=True, timeout=30)
+        if phone.until(visit.chat, 12):
+            visit.picture('lo-llamaron')
+            return visit.told('oye-boro', True, f'a la {number}.ª vez')
+    visit.told('oye-boro', False, f'no respondió a {len(voices)} voces')
+
+
+def turn(visit, sideways):
+    visit.phone.shell(f'settings put system user_rotation {int(sideways)}')
+    time.sleep(6)
+
+
+def first_visit(visit, apk):
+    """A new visitor, from the installation to the last goodbye."""
+    phone, device = visit.phone, visit.device
+    with visit.step('instala'):
+        install(visit, apk, 'install-candidate')
+        visit.told('instala', True, installed(visit)[0])
+    with visit.step('abre'):
+        visit.launch()
+        time.sleep(4)
+        visit.picture('primera-pantalla')
+        met = reach_map(phone, visit.guide, device['accept'])
+        visit.result['met'] = met
+        visit.told('abre', 'privacy-accepted' in met, f"{sum(word.startswith('permission-') for word in met)} permisos")
+    width, height = [round(device[side]*device['density']/160) for side in ('width', 'height')]
+    with visit.step('en-el-mapa'):
+        time.sleep(5)
+        nodes = phone.look()
+        visit.picture('mapa')
+        portrait, bar = on_map(nodes, visit.guide)
+        if not (portrait if visit.guide == 'Boro' else bar):
+            raise RuntimeError('The guide is not on the map')
+        under = covered(nodes, visit.guide, width)
+        visit.told('controles-libres', not under, ', '.join(under))
+    visit.result['memory_map'] = visit.memory()
+    with visit.step('abre-el-chat'):
+        visit.open_chat()
+        for number in range(1, 4):
+            visit.picture(f'saludo-{number}')
+    with visit.step('responde'):
+        ask_guide(visit)
+    visit.result['memory_chat'] = visit.memory()
+    with visit.step('gira'):
+        turn(visit, True)
+        nodes = phone.look()
+        visit.picture('chat-de-lado')
+        if not visit.chat(nodes):
+            raise RuntimeError('The chat is not there sideways')
+        lost = outside(nodes, height, width)
+        turn(visit, False)
+        if not phone.until(visit.chat, 15):
+            raise RuntimeError('The chat did not come back')
+        visit.told('gira', not lost, ', '.join(lost))
+    with visit.step('sale-y-vuelve'):
+        before = visit.pid()
+        phone.ask('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+        time.sleep(8)
+        visit.launch()
+        if not phone.until(visit.chat, 30):
+            raise RuntimeError('The chat was lost')
+        visit.picture('de-vuelta')
+        visit.told('sale-y-vuelve', visit.pid() == before, '' if visit.pid() == before else 'empezó de nuevo')
+    with visit.step('cierra-el-chat'):
+        button = phone.until(lambda nodes: next((node for node in nodes if node.label.split('\n')[0] in BACK), None), 10)
+        if button:
+            phone.tap(button)
+        else:
+            phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+        if not phone.until(visit.map, 20):
+            raise RuntimeError('The map did not come back')
+        time.sleep(3)
+        visit.picture('mapa-otra-vez')
+        turn(visit, True)
+        nodes = phone.look()
+        visit.picture('mapa-de-lado')
+        under = covered(nodes, visit.guide, height)
+        turn(visit, False)
+        if under:
+            visit.told('controles-libres', False, 'de lado: '+', '.join(under))
+    with visit.step('oye-boro'):
+        visit.back_to_map()
+        call_by_name(visit)
+    visit.result['answered'] = 'answer' in visit.result
+
+
+# ---- The update ----
+
+def stored(visit):
+    """What the app keeps, by name. Its values stay in memory."""
+    text = visit.phone.shell('cat '+PREFERENCES)
+    try:
+        return {row.get('name'): row.text if row.tag == 'string' else row.get('value')
+                for row in ElementTree.fromstring(text)}
+    except ElementTree.ParseError:
+        raise RuntimeError('The storage of the app cannot be read') from None
+
+
+def write_conversation(visit):
+    """Yesterday's talk with Jarvis, as the public version writes it. The app is stopped."""
+    yesterday = int((time.time()-86400)*1000)
+    talk = [json.dumps({'role': role, 'text': text, 'at': yesterday}, ensure_ascii=False) for role, text in (
+        ('user', 'Jarvis, qué puedo visitar en Popayán'),
+        ('assistant', 'Soy Jarvis. Te recomiendo el Puente del Humilladero y la Torre del Reloj.'))]
+    tree = ElementTree.fromstring(visit.phone.shell('cat '+PREFERENCES))
+    for row in [row for row in tree if row.get('name') == HISTORY]:
+        tree.remove(row)
+    ElementTree.SubElement(tree, 'string', name=HISTORY).text = LIST+json.dumps(talk, ensure_ascii=False)
+    file = b.ROOT / 'preferences.xml'
+    file.write_bytes(ElementTree.tostring(tree, encoding='utf-8', xml_declaration=True))
+    visit.phone.ask('push', str(file), '/data/local/tmp/preferences.xml')
+    # Written into the same file, so that its owner and its permissions stay.
+    visit.phone.shell(f'cat /data/local/tmp/preferences.xml > {PREFERENCES}')
+
+
+def update(visit, before, apk):
+    """Somebody who already had the public version."""
+    phone = visit.phone
+    with visit.step('actualiza'):
+        phone.ask('uninstall', PACKAGE, timeout=120)
+        install(visit, before, 'install-public')
+        visit.launch()
+        reach_map(phone, visit.plan.get('guide_before', 'Jarvis'))
+        phone.ask('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+        time.sleep(3)
+        phone.shell(f'am force-stop {PACKAGE}')
+        write_conversation(visit)
+        kept, (old, first) = stored(visit), installed(visit)
+        install(visit, apk, 'update-public', update=True)
+        new, again = installed(visit)
+        if first != again or int(new) <= int(old):
+            raise RuntimeError('It was not an update')
+        visit.launch()
+        met = reach_map(phone, visit.guide, fresh=False)
+        if 'privacy-accepted' in met:
+            raise RuntimeError('It asked for the privacy notice again')
+        time.sleep(4)
+        visit.picture('mapa-actualizado')
+        now = stored(visit)
+        lost = sorted(name for name in kept if name.startswith('flutter.') and now.get(name) != kept[name])
+        visit.told('actualiza', not lost, f'{old} a {new}, {len(kept)} datos' if not lost
+                   else 'cambió: '+', '.join(name.partition('.')[2] for name in lost))
+    with visit.step('recuerda'):
+        visit.open_chat()
+        if visit.guide != 'Boro':
+            visit.told('recuerda', None, 'solo se mira con Boro')
+            return
+        older = phone.until(lambda nodes: next((node for node in nodes if node.label in OLDER), None), 15)
+        if not older:
+            raise RuntimeError('The earlier conversation is missing')
+        phone.tap(older)
+        time.sleep(3)
+        talk = [node.label for node in phone.look() if 'Humilladero' in node.label]
+        visit.picture('lo-de-antes')
+        visit.told('recuerda', any(label.startswith('Soy Boro') for label in talk), '' if talk else 'no se ve')
+
+
+# ---- The log ----
+
+def health(visit):
+    """Crashes, freezes and errors of the app in the whole visit, as fixed words."""
+    phone = visit.phone
+    log = phone.ask('logcat', '-d', '-b', 'main,system,crash', timeout=120).decode('utf-8', 'replace')
+    (b.LOG / 'phone.log').write_text(log, encoding='utf-8')
+    target = target_crash_output(phone.ask('logcat', '-d', '-b', 'crash').decode('utf-8', 'replace'))
+    freezes = len(re.findall(r'ANR in '+re.escape(PACKAGE), log))
+    visit.told('sin-cierres', not target, ', '.join(crash_labels(target)) if target else '')
+    visit.told('sin-bloqueos', not freezes, f'{freezes} veces' if freezes else '')
+    kinds = {}
+    for line in log.splitlines():
+        if ' flutter ' in line or ' flutter:' in line:
+            found = re.search(r'Unhandled Exception: (?:Instance of )?\W?(\w+)|(Another exception was thrown)|'
+                              r'(#0 )', line)
+            if found:
+                kind = found[1] or ('flutter-error' if found[2] else 'stack')
+                kinds[kind] = kinds.get(kind, 0)+1
+    visit.result['flutter'] = kinds
+    renderer = re.search(r'Using the Impeller rendering backend \((\w+)\)', log)
+    visit.result['renderer'] = renderer[1] if renderer else 'Skia o sin decir'
+    maps = [line.lower() for line in log.splitlines() if 'Google Android Maps SDK' in line or 'Google Maps Android API' in line]
+    visit.result['maps_key'] = ('rejected' if any('authorization failure' in line for line in maps)
+                                else 'accepted' if maps else 'unknown')
+
+
+def seal_log():
+    """The private log, readable only with the key of the owner's computer."""
+    tar = b.ROOT / 'private-log.tar.gz'
+    subprocess.run(['tar', '-czf', str(tar), '-C', str(b.LOG), '.'], check=True, capture_output=True)
+    subprocess.run(['openssl', 'cms', '-encrypt', '-binary', '-stream', '-aes-256-cbc', '-outform', 'DER', '-in', str(tar),
+                    '-out', str(OUT / 'private-log.cms'), str(Path(__file__).with_name('android_matrix_recipient.pem'))],
+                   check=True, capture_output=True)
+
+
+def get_apks(plan):
+    """The candidate and the public version, whole, from the build of this matrix or already published."""
+    files = {}
+    for name in ('candidate', 'public'):
+        files[name] = b.ROOT / (name+'.apk')
+        if 'url' in plan.get(name, {}):
+            b.download(plan[name]['url'], files[name], plan[name]['sha256'])
+        else:
+            open_sealed(Path(os.environ['SEALED']) / (name+'.sealed'), files[name],
+                        sealing_key(os.environ['TOURMAPS_PILOT_KEYSTORE_B64'], plan['apk_run']))
+    return files
+
+
+def main():
+    name, plan = os.environ['DEVICE'], json.loads(os.environ['PLAN'])
+    device = DEVICES[name]
+    shutil.rmtree(OUT, ignore_errors=True)
+    OUT.mkdir()
+    apks = get_apks(plan)
+    env = {key: value for key, value in os.environ.items() if not key.startswith('TOURMAPS_')
+           and key not in {'GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_PAT', 'PLAN'}}
+    env.update(JAVA_HOME=os.environ['JAVA_HOME_17_X64'], ANDROID_USER_HOME=str(b.ROOT / '.android'))
+    env['PATH'] = env['JAVA_HOME']+'/bin:'+env['PATH']
+    env = create(device, env)
+    sound = start_sound(env)
+    emulator, adb = turn_on(device, env, sound)
+    phone = Phone(adb, env, screen_reader(env, b.ROOT))
+    visit = Visit(phone, name, device, plan, sound)
+    try:
+        dress(phone, device, emulator)
+        print('Matrix: phone ready.', flush=True)
+        first_visit(visit, apks['candidate'])
+        update(visit, apks['public'], apks['candidate'])
+    finally:
+        with contextlib.suppress(Exception):
+            health(visit)
+        visit.told('un-solo-nombre', not visit.result['notes'], '; '.join(sorted(set(visit.result['notes'])))[:400])
+        (OUT / 'result.json').write_text(json.dumps(visit.result, ensure_ascii=False, indent=1), encoding='utf-8')
+        phone.close()
+        with contextlib.suppress(Exception):
+            phone.ask('emu', 'kill', timeout=15)
+        with contextlib.suppress(Exception):
+            emulator.wait(timeout=20)
+        if emulator.poll() is None:
+            emulator.kill()
+        with contextlib.suppress(Exception):
+            seal_log()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        # Only our own words: the output of the tools stays in the private log.
+        print('STOP: '+(str(error) if isinstance(error, (RuntimeError, ValueError)) else type(error).__name__),
+              file=sys.stderr)
+        raise SystemExit(1)
