@@ -1,0 +1,30 @@
+name: TourMaps iPhone simulators
+on:
+  push:
+    branches: ['claude/boro-publico-*']
+    paths: ['builder/requests/ios-simulators.json']
+permissions:
+  contents: read
+jobs:
+  probe:
+    # Temporary: what the free Macs offer, before writing the real walk.
+    if: github.actor_id == '114458437' && github.triggering_actor == github.actor
+    name: probe ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Get only this public builder, pinned to this workflow revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Say what this Mac offers
+        run: bash builder/ios_simulators_probe.sh
