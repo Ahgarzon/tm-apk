@@ -1,0 +1,141 @@
+name: TourMaps iPhone store pictures
+# Pictures of the app for the App Store, on simulators of free Macs. They leave
+# encrypted. builder/ios_store_pictures.py says how it works; nothing is published.
+on:
+  push:
+    # A new start asks for new Macs. Any other commit of this branch is picked up
+    # by the Macs that are already working.
+    branches: ['claude/boro-publico-tienda-iphone']
+    paths: ['builder/requests/ios-store-pictures-start.json']
+permissions:
+  contents: read
+jobs:
+  pictures:
+    # Only Ahgarzon, also when somebody repeats a run.
+    if: github.actor_id == '114458437' && github.triggering_actor == github.actor
+    name: ${{ matrix.mac }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two kinds of Mac with an Apple chip: the first that is free does the work.
+        include:
+          - {mac: macos-15, xcode: '26.3'}
+          - {mac: xcode-27, xcode: '27.2'}
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 150
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app
+      MAC: ${{ matrix.mac }}
+    steps:
+      - name: Get only this public builder
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Get exactly the asked commit of the private app and its tools
+        env:
+          TOURMAPS_SOURCE_SSH_KEY: ${{ secrets.TOURMAPS_SOURCE_SSH_KEY }}
+        run: python3 builder/ios_store_pictures.py prepare
+      - name: Pictures 1
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 1
+      - name: Keep 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-1
+          path: ${{ runner.temp }}/ios-simulators/sealed/1/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+      - name: Pictures 2
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 2
+      - name: Keep 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-2
+          path: ${{ runner.temp }}/ios-simulators/sealed/2/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+      - name: Pictures 3
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 3
+      - name: Keep 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-3
+          path: ${{ runner.temp }}/ios-simulators/sealed/3/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+      - name: Pictures 4
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 4
+      - name: Keep 4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-4
+          path: ${{ runner.temp }}/ios-simulators/sealed/4/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+      - name: Pictures 5
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 5
+      - name: Keep 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-5
+          path: ${{ runner.temp }}/ios-simulators/sealed/5/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+      - name: Pictures 6
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 6
+      - name: Keep 6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-6
+          path: ${{ runner.temp }}/ios-simulators/sealed/6/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+      - name: Pictures 7
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 7
+      - name: Keep 7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-7
+          path: ${{ runner.temp }}/ios-simulators/sealed/7/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+      - name: Pictures 8
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 8
+      - name: Keep 8
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-8
+          path: ${{ runner.temp }}/ios-simulators/sealed/8/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+      - name: Pictures 9
+        continue-on-error: true
+        run: python3 builder/ios_store_pictures.py leg 9
+      - name: Keep 9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-${{ matrix.mac }}-9
+          path: ${{ runner.temp }}/ios-simulators/sealed/9/store.cms
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
