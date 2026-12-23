@@ -6,15 +6,17 @@ and the names of failed tests. The complete output leaves the runner encrypted
 for app_tests_recipient.pem and is kept three days.
 
 On the PC that has the private key:
-    python builder/app_tests.py ask COMMIT     starts a run, waits for it and reads it
+    python builder/app_tests.py ask COMMIT     starts a run, waits for it and reads it (2 or 3 minutes)
     python builder/app_tests.py read RUN_ID    only waits and reads
 Both say what failed and why. They end with 0 when everything passed, 1 when
 something failed and 2 when the run is not complete. COMMIT is a full SHA that is
-already in GitHub, in any branch of the app. The key is the file named by
-APP_TESTS_KEY or, without it, by tmp/app-tests-key.txt (ignored by Git).
+already in GitHub, in any branch of the app; the workflow is the one of the branch
+of this folder, as it is in GitHub. The key is the file named by APP_TESTS_KEY or,
+without it, by tmp/app-tests-key.txt (ignored by Git).
 """
 import datetime as dt
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -29,7 +31,8 @@ import urllib.request
 import zipfile
 
 REPOSITORY = 'Ahgarzon/tm-apk'
-SOURCE = 'git@github.com:Ahgarzon/tourmaps-mobile-ios.git'
+APP_REPOSITORY = 'Ahgarzon/tourmaps-mobile-ios'
+SOURCE = f'git@github.com:{APP_REPOSITORY}.git'
 API = 'https://tourmaps-api-62-171-153-218.sslip.io'
 FLUTTER = '3.47.5'  # the version build.py compiles with
 FLUTTER_SHA256 = '2132e990f236f8d22e7c6314b29a191a95b10d7cbcfec9b4e2e303d996652cbb'
@@ -107,7 +110,7 @@ def source():
         key.unlink(missing_ok=True)
     must('The app commit could not be opened', 'source', 'git', '-C', APP, 'checkout', '--quiet', '--detach', commit)
     lock = hashlib.sha256((APP / 'pubspec.lock').read_bytes()).hexdigest()
-    output(flutter=f'app-tests-flutter-{FLUTTER}-', tools=f'app-tests-flutter-{FLUTTER}-{lock[:16]}')
+    output(flutter=f'app-tests-tools-{FLUTTER}-', tools=f'app-tests-tools-{FLUTTER}-{lock[:16]}')
 
 
 def app_env():
@@ -126,7 +129,10 @@ def tools():
         with archive.open('rb') as file:
             if hashlib.file_digest(file, 'sha256').hexdigest() != FLUTTER_SHA256:
                 raise RuntimeError('The downloaded Flutter is not the reviewed one')
-        must('Flutter could not be unpacked', 'tools', 'tar', '--use-compress-program=xz -dT0', '-xf', archive, '-C', TOOLS)
+        # Tests never run on Android, a Linux window or the web; without those engines the cache is much smaller.
+        unused = ('artifacts/engine/android-*', 'artifacts/engine/linux-x64-*', 'flutter_web_sdk')
+        must('Flutter could not be unpacked', 'tools', 'tar', '--use-compress-program=xz -dT0', '-xf', archive, '-C', TOOLS,
+             *(f'--exclude=flutter/bin/cache/{folder}' for folder in unused))
         archive.unlink()
     must('The locked packages could not be installed', 'tools', 'flutter', 'pub', 'get', '--enforce-lockfile',
          cwd=APP, env=app_env(), limit=600)
@@ -149,12 +155,10 @@ def flutter_report(lines, root=''):
 
     def fail(number):
         test, (printed, errors) = tests[number], said[number]
-        short = lambda text: text.replace('file://' + root, '').replace(root, '') if root else text
         report['failed'] += 1
         report['failures'].append({
-            'name': short(test['name']), 'file': short(files.get(test['suiteID'], '')),
-            'line': test.get('root_line') or test.get('line'),
-            'printed': short('\n'.join(printed)), 'why': short('\n'.join(errors))})
+            'name': test['name'].replace(root, ''), 'file': files.get(test['suiteID'], '').replace(root, ''),
+            'line': test.get('root_line') or test.get('line'), 'printed': '\n'.join(printed), 'why': '\n'.join(errors)})
 
     for line in lines:
         try:
@@ -310,14 +314,22 @@ def unseal(file, key, folder):
             archive.extractall(folder)
 
 
-def explanation(failure, most=30):
-    """The part of the output that tells why, without the frames of the framework."""
-    printed, mark = failure.get('printed', ''), '══╡'
-    text = printed[printed.index(mark):] if mark in printed else failure['why']
-    frame = re.compile(r'(?:#\d+ .*\()?(?:dart:|package:(?:flutter|flutter_test|test_api|stack_trace|matcher|fake_async)\b)'
-                       r'|\(elided |<asynchronous suspension>|=+ asynchronous gap')
-    lines = [line for line in text.splitlines() if line.strip() and not frame.match(line.strip())]
-    return lines[:most] + ([f'... {len(lines) - most} more lines'] if len(lines) > most else [])
+# What Flutter always says around a failure, and the frames that are not ours.
+NOISE = re.compile(
+    r'═|When the exception was thrown, this was the stack|The following \w+ was thrown running a test:$'
+    r'|This was caught by the test expectation|file://\S+ line \d+$|The test description was:'
+    r'|(?:#\d+ .*\()?(?:dart:|package:(?:flutter|flutter_test|test_api|stack_trace|matcher|fake_async)\b)'
+    r'|\(elided |<asynchronous suspension>|=+ asynchronous gap')
+
+
+def explanation(failure, most=12):
+    """Only the cause and our own lines; everything else is in the complete output."""
+    blocks = re.findall(r'^══╡.*\n([\s\S]*?)(?=^═{9}|\Z)', failure.get('printed', ''), re.M)
+    lines = [line.rstrip() for line in (blocks[0] if blocks else failure['why']).splitlines()]
+    lines = [re.sub(r'(?:file://)?/\S*/app-tests/source/', '', line)[:200] for line in lines if line.strip()
+             and not NOISE.match(line.strip()) and not failure['name'].endswith(line.strip())]
+    return [*lines[:most], *([f'... {len(lines) - most} more lines'] if len(lines) > most else []),
+            *([f'(and {len(blocks) - 1} more exceptions)'] if len(blocks) > 1 else [])]
 
 
 def tally(reports):
@@ -348,13 +360,12 @@ def summary(results, jobs=(), asked=None):
     reports = [report for result in results for report in result['reports']]
     flutter, others = ([x for x in reports if (x['name'] == 'flutter') is wanted] for wanted in (True, False))
     lines += [f'FLUTTER {tally(flutter)}, {files} of {every} test files', f'THE REST {tally(others)}']
-    number = 0
-    for part, result in sorted(parts.items()):
-        for report in result['reports']:
-            for failure in report['failures']:
-                number += 1
-                place = f'{failure["file"]}:{failure["line"]}' if failure.get('file') else f'{report["name"]}'
-                lines += ['', f'{number}) {place}  {failure["name"]}  (part {part})', *('   ' + x for x in explanation(failure))]
+    failures = sorted(((failure.get('file') or report['name'], failure.get('line') or 0, failure)
+                       for report in reports for failure in report['failures']), key=lambda row: row[:2])
+    for place, group in itertools.groupby(failures, key=lambda row: row[0]):
+        lines += ['', place]
+        for _, line, failure in group:
+            lines += [f'  FAILED {failure["name"]}' + (f' (line {line})' if line else ''), *('      ' + x for x in explanation(failure))]
     lines += ['NOT COMPLETE: ' + reason for reason in wrong]
     return lines, 2 if wrong else 1 if any(report['failed'] for report in reports) else 0
 
@@ -372,35 +383,19 @@ def gh(*args):
     return local('gh', *args, '--repo', REPOSITORY)
 
 
-def newest_run():
-    return max((row['databaseId'] for row in json.loads(
-        gh('run', 'list', '--workflow', 'app-tests.yml', '--limit', '5', '--json', 'databaseId'))), default=0)
-
-
 def ask(commit):
-    """By hand once the workflow is in main. Before that, by pushing a new request."""
-    full_sha(commit)
+    """Start a run by hand and read it. Nothing changes in this folder."""
     private_key()
-    before = newest_run()
-    if 'app-tests.yml' in local('gh', 'api', f'repos/{REPOSITORY}/contents/.github/workflows', '--jq', '.[].name').split():
-        gh('workflow', 'run', 'app-tests.yml', '--ref', 'main', '-f', 'source_commit=' + commit)
-    else:
-        branch = local('git', 'branch', '--show-current')
-        if not branch.startswith('claude/boro-publico-'):
-            raise RuntimeError('Until the workflow is in main, ask from a branch claude/boro-publico-*')
-        request = 'builder/requests/app-tests.json'
-        now = dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')  # the same commit can be asked twice
-        (BUILDER.parent / request).write_text(json.dumps({'source_commit': commit, 'asked': now}) + '\n', encoding='utf-8')
-        local('git', 'commit', '--quiet', '-m', f'Pedir las pruebas de la app en {commit[:8]}',
-              '-m', 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>', '--', request)
-        local('git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-              'push', '--quiet', 'origin', f'{local("git", "rev-parse", "HEAD")}:refs/heads/{branch}')
-    for _ in range(12):
-        time.sleep(5)
-        run_id = newest_run()
-        if run_id > before:
-            return read(str(run_id), commit)
-    raise RuntimeError('GitHub did not start the run')
+    try:
+        local('gh', 'api', f'repos/{APP_REPOSITORY}/commits/{full_sha(commit)}', '--jq', '.sha')
+    except RuntimeError as error:
+        raise RuntimeError(f'{commit} is not in the GitHub of the app; push its branch first ({error})') from None
+    said = gh('workflow', 'run', 'app-tests.yml', '--ref', local('git', 'branch', '--show-current'), '-f', 'source_commit=' + commit)
+    run_id = re.search(r'/actions/runs/(\d+)', said)
+    if not run_id:
+        raise RuntimeError('The run started, but this gh does not say which one: read it with its number')
+    time.sleep(10)
+    return read(run_id[1], commit)
 
 
 def read(run_id, asked=None):
