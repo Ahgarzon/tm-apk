@@ -128,6 +128,16 @@ class Result(unittest.TestCase):
                       {**REPORT, 'errors': [{'error': 'x', 'times': 2, 'step': 'map', 'stack': ''}]}, None):
             self.assertEqual(simulators.summary(wrong)[1], 1)
         self.assertEqual(simulators.summary(REPORT, 'OUT OF TIME')[1], 1)
+        self.assertEqual([simulators.summary({**REPORT, 'collisions': n})[1] for n in (0, 2)], [0, 1])
+
+    def test_finds_the_report_of_the_app_that_closed_and_not_another(self):
+        with tempfile.TemporaryDirectory() as name, mock.patch.object(Path, 'home', return_value=Path(name)):
+            folder = Path(name) / 'Library/Logs/DiagnosticReports/Retired'
+            folder.mkdir(parents=True)
+            (folder / 'Runner-1.ips').write_text('{"name":"Runner"}\n{ "pid" : 77123 }')
+            self.assertFalse(simulators.crash_report(77, Path(name), limit=.1))
+            self.assertTrue(simulators.crash_report(77123, Path(name), limit=5))
+            self.assertIn('77123', (Path(name) / 'crash.ips').read_text())
 
     def test_a_mouth_that_moves_in_silence_is_not_well(self):
         with tempfile.TemporaryDirectory() as name:

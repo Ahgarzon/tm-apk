@@ -56,6 +56,7 @@ MACS = {
         'large': ('iPhone 18 Pro Max', '27.2'), 'tablet': ('iPad Pro 13-inch (M5)', '27.2')}),
 }
 MACS['macos-26-intel'] = MACS['macos-26']  # slower, but free when the others are all taken
+CLOSED = 'THE APP CLOSED BY ITSELF'
 WALK_LIMIT = 20 * 60  # for each phone; the job allows more, so a stuck walk still leaves its pictures
 
 BUILDER = Path(__file__).resolve().parent
@@ -96,8 +97,11 @@ def output(**values):
         file.writelines(f'{name}={value}\n' for name, value in values.items())
 
 
-def simctl(*args, limit=120):
-    done = subprocess.run(['xcrun', 'simctl', *map(str, args)], capture_output=True, text=True, timeout=limit)
+def simctl(*args, limit=400):
+    try:
+        done = subprocess.run(['xcrun', 'simctl', *map(str, args)], capture_output=True, text=True, timeout=limit)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f'simctl {args[0]} did not answer') from None
     if done.returncode:
         with (PRIVATE / 'simctl.log').open('a') as log:
             log.write(f'{args[:3]}: {done.stderr}\n')
@@ -138,6 +142,7 @@ def check():
 
 def build():
     os.umask(0o077)
+    quiet('mac', 'sudo', '-n', 'mdutil', '-a', '-i', 'off')  # nobody will search this Mac
     source(os.environ['SOURCE_COMMIT'])
     env = tools()
     # The walk is not part of the app: it goes in here and never leaves.
@@ -201,6 +206,26 @@ def tools():
 
 # --- And holds the phones -----------------------------------------------------
 
+def calm(limit=300):
+    """A phone that starts for the first time keeps the whole Mac busy, and then nothing answers."""
+    started = time.monotonic()
+    while os.getloadavg()[0] > 3 * os.cpu_count() and time.monotonic() - started < limit:
+        time.sleep(5)
+    print(f'calm: {time.monotonic() - started:.0f} s')
+
+
+def crash_report(process, folder, limit=240):
+    """Why that process closed. macOS writes it when it has time."""
+    started = time.monotonic()
+    while time.monotonic() - started < limit:
+        for file in (Path.home() / 'Library/Logs/DiagnosticReports').rglob('*.ips'):
+            if re.search(rf'"pid"\s*:\s*{process}\b', file.read_text(encoding='utf-8', errors='replace')):
+                shutil.copy(file, folder / 'crash.ips')
+                return True
+        time.sleep(3)
+    return False
+
+
 class Phone:
     def __init__(self, name, kind, system):
         self.private = PRIVATE / name
@@ -220,13 +245,14 @@ class Phone:
         subprocess.run(['defaults', 'write', 'com.apple.iphonesimulator', 'ConnectHardwareKeyboard', '-bool', 'false'])
         simctl('boot', self.id)
         must('The phone did not start', 'start', 'xcrun', 'simctl', 'bootstatus', self.id, '-b', limit=15 * 60)
+        calm()
         self.home = Path.home() / 'Library/Developer/CoreSimulator/Devices' / self.id / 'data'
         if kind.startswith('iPad'):  # only its window can be turned
             subprocess.run(['open', Path(os.environ['DEVELOPER_DIR']) / 'Contents/Developer/Applications/Simulator.app',
                             '--args', '-CurrentDeviceUDID', self.id])
 
     def install(self, app):
-        simctl('install', self.id, app, limit=600)
+        simctl('install', self.id, app)
         for permission in ('location', 'microphone'):
             simctl('privacy', self.id, 'grant', permission, BUNDLE)
         # simctl has no word for speech: its row is the one of the microphone.
@@ -290,7 +316,7 @@ class Phone:
                 if wants['do'] == 'finish':
                     return None
             if not self.open():
-                return 'THE APP CLOSED BY ITSELF'
+                return CLOSED
             time.sleep(.04)
         return 'OUT OF TIME'
 
@@ -310,7 +336,7 @@ def walk(names):
 
 def walk_on(name, kind, system):
     print(f'\n{name}: {kind}, iOS {system}')
-    began, problem, report, phone, ear = time.time(), None, None, None, None
+    problem = report = phone = ear = None
     try:
         phone = Phone(name, kind, system)
         phone.install(APP / 'build/ios/iphonesimulator/Runner.app')
@@ -327,10 +353,8 @@ def walk_on(name, kind, system):
     if ear:
         ear.send_signal(signal.SIGINT)
         ear.wait(30)
-    for crash in (Path.home() / 'Library/Logs/DiagnosticReports').glob('Runner*.ips'):
-        if crash.stat().st_mtime > began:
-            shutil.copy(crash, PRIVATE / name)
-            problem = problem or 'THE APP CLOSED BY ITSELF'
+    if problem == CLOSED and not crash_report(phone.process, phone.private):
+        print('NOTE: this Mac wrote no report of the closing')
     if phone:
         quiet(f'{name}/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '30m', '--style', 'compact',
               '--predicate', 'process == "Runner"', limit=120)
@@ -379,6 +403,8 @@ def summary(report, problem=None, private=False):
             if private:
                 lines.append('      ' + step['problem'])
     lines.append(f'{sum(x["taken"] for x in report["pictures"])} of {len(report["pictures"])} pictures')
+    if report.get('collisions'):
+        bad.append(f'the app opens the microphone twice at once ({report["collisions"]} times); without this walk it would close by itself')
     for error in report['errors']:
         bad.append('an error')
         lines.append(f'ERROR x{error["times"]}' + (f' in {error["step"]}: {error["error"]}\n{error["stack"]}' if private else ''))

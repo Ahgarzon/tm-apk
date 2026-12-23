@@ -110,16 +110,9 @@ class PretendService extends HttpOverrides {
         },
       };
     }
-    final text = asks.contains('historia')
-        ? longAnswer
-        : asks.contains('torre')
-            ? 'Esta es la Torre del Reloj. Está junto al Parque Caldas y todos la usan para encontrarse.'
-            : asks.contains('what')
-                ? 'Start at Caldas Park. From there you can walk to the clock tower and the old bridge.'
-                : asks.contains('que voir')
-                    ? 'Commence par le parc Caldas. La tour de l’horloge et le vieux pont sont tout près.'
-                    : 'Empieza por el Parque Caldas. A una cuadra tienes la Torre del Reloj, y más abajo '
-                        'el Puente del Humilladero. Se recorre caminando, sin afán.';
+    final text = _answers.entries.where((e) => asks.contains(e.key)).firstOrNull?.value ??
+        'Empieza por el Parque Caldas. A una cuadra tienes la Torre del Reloj, y más abajo '
+            'el Puente del Humilladero. Se recorre caminando, sin afán.';
     return {
       'text': text,
       'action': {'type': 'answer'},
@@ -133,6 +126,14 @@ class PretendService extends HttpOverrides {
         ],
     };
   }
+
+  static const _answers = {
+    'historia': longAnswer,
+    'cerca': 'Cerca tienes la Catedral Basílica y la Iglesia San Francisco.',
+    'torre': 'Esta es la Torre del Reloj. Está junto al Parque Caldas y todos la usan para encontrarse.',
+    'what': 'Start at Caldas Park. From there you can walk to the clock tower and the old bridge.',
+    'que voir': 'Commence par le parc Caldas. La tour de l’horloge et le vieux pont sont tout près.',
+  };
 
   static const longAnswer =
       'Popayán nació en 1537 y durante siglos fue una de las ciudades más importantes del sur. '
@@ -169,7 +170,7 @@ class PretendService extends HttpOverrides {
 
   static Map<String, Object> _place(int id, String name, String kind, double lat, double lon) => {
         'idLugar': id, 'nombre': name, 'categoria': kind, 'Ciudad': 'Popayán',
-        'latitud': '$lat', 'longitud': '$lon', 'Descripcion': 'Un lugar de la prueba.',
+        'latitud': lat, 'longitud': lon, 'Descripcion': 'Un lugar de la prueba.',
         'ActivarAudio': false,
       };
 
@@ -237,7 +238,7 @@ class Outside {
     await File('$file.part').writeAsString(jsonEncode({'do': what, 'name': name}), flush: true);
     await File('$file.part').rename('$file.ask');
     final done = File('$file.done'), clock = Stopwatch()..start();
-    while (clock.elapsed.inSeconds < 40) {
+    while (clock.elapsed.inSeconds < 120) {
       await Future<void>.delayed(const Duration(milliseconds: 60));
       if (done.existsSync()) return done.readAsStringSync().trim() == 'yes';
     }
@@ -404,7 +405,7 @@ class Walk {
     await part.writeAsString(jsonEncode({
       'finished': finished, 'system': Platform.operatingSystemVersion, 'steps': _steps,
       'pictures': _pictures, 'errors': errors, 'asked': service.asked, 'voices': service.voices,
-      'log': log,
+      'log': log, 'collisions': Ear.collisions,
     }), flush: true);
     await part.rename('${outside.folder.path}/report.json');
   }
@@ -413,6 +414,66 @@ class Walk {
     await _save(finished: true);
     await outside.ask('finish');
   }
+}
+
+/// The app's way to the phone, with somebody who watches the microphone.
+class WalkBinding extends WidgetsFlutterBinding {
+  @override
+  BinaryMessenger createBinaryMessenger() => Ear._(super.createBinaryMessenger());
+}
+
+/// A simulator hears nothing, and speech_to_text opens the microphone even when
+/// it answers that the phone does not understand the language by itself. The app
+/// then tries again, and with two at once it closes. The walk counts it as a
+/// defect and stops the first one, to be able to see the rest.
+class Ear extends BinaryMessenger {
+  Ear._(this._phone);
+  final BinaryMessenger _phone;
+  static const _codec = StandardMethodCodec();
+
+  /// The phone said that it does not understand the language by itself.
+  static bool deaf = false;
+  static int collisions = 0;
+
+  /// From here on there is a microphone that works, and hears what the walk says.
+  static bool pretend = false;
+  int _turn = 0;
+
+  @override
+  Future<ByteData?>? send(String channel, ByteData? message) {
+    if (channel == 'plugin.csdcorp.com/speech_to_text' && message != null) {
+      final call = _codec.decodeMethodCall(message);
+      if (pretend && call.method == 'listen') {
+        final turn = ++_turn;
+        Timer(const Duration(milliseconds: 250), () {
+          if (turn == _turn) hearsStatus('listening');
+        });
+        return Future.value(_codec.encodeSuccessEnvelope(true));
+      }
+      if (pretend && const ['cancel', 'stop'].contains(call.method)) {
+        _turn++;
+        hearsStatus('notListening');
+        hearsStatus('done');
+        return Future.value(_codec.encodeSuccessEnvelope(true));
+      }
+      if (deaf && call.method == 'listen' && (call.arguments as Map)['onDevice'] == true) {
+        collisions++;
+        return Future.value(_codec.encodeErrorEnvelope(
+            code: 'onDeviceError', message: 'on device recognition is not supported on this device'));
+      }
+    }
+    return _phone.send(channel, message);
+  }
+
+  @override
+  void setMessageHandler(String channel, MessageHandler? handler) =>
+      _phone.setMessageHandler(channel, handler);
+
+  @override
+  Future<void> handlePlatformMessage(
+          String channel, ByteData? data, PlatformMessageResponseCallback? callback) =>
+      // ignore: deprecated_member_use
+      _phone.handlePlatformMessage(channel, data, callback);
 }
 
 /// What the phone's own ear would say. Only the microphone is pretended.

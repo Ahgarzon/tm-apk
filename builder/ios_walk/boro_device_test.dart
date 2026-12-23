@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mapa_turistico/main.dart' show MyApp;
+import 'package:mapa_turistico/services/tourmaps_local_voice.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'device_kit.dart';
@@ -19,7 +20,7 @@ Finder _named(String type) => find.byWidgetPredicate((w) => '${w.runtimeType}' =
 
 Future<void> main() async {
   await runZonedGuarded(() async {
-    WidgetsFlutterBinding.ensureInitialized();
+    WalkBinding();
     final shown = FlutterError.onError;
     FlutterError.onError = (details) {
       Walk.failed(details.exceptionAsString(), details.stack, '${details.library}: ${details.context}');
@@ -33,6 +34,9 @@ Future<void> main() async {
     await store.clear();
     await store.setBool('privacidad_aceptada', true);
     await store.setString('idioma_audio', 'es');
+    TourmapsLocalVoice.instance.events.listen((event) {
+      if (event['type'] == 'error') Ear.deaf = event['code'] == 'on-device-language-unavailable';
+    });
     runApp(const MyApp());
     await _Tour(walk, store).run();
     await walk.finish();
@@ -62,8 +66,9 @@ class _Tour {
   Future<void> _open() async {
     if (_chatting) return;
     await _toMap();
-    // The face on the map the first time; the toolbar is the other way in.
-    await walk.tap(_boro ? _named('_Portrait') : _named('TourmapsWakeAccess'));
+    // His face on the map; on a short map only the toolbar has him.
+    final face = _named('_Portrait');
+    await walk.tap(walk.seen(face) ? face : _named('TourmapsWakeAccess'));
     await walk.until('the conversation opens', () => _chatting);
   }
 
@@ -168,6 +173,12 @@ class _Tour {
       await walk.pause(1.5);
       await walk.picture('no-network');
       await _quiet();
+      await _ask('Hubo un accidente y necesito una ambulancia');
+      final number = find.textContaining(RegExp('llama ya al 1(23|12)'));
+      await walk.until('he gives the number to call', () => walk.seen(number), seconds: 25);
+      await walk.pause(1.5);
+      await walk.picture('emergency');
+      await _quiet();
       service.online = true;
       await _ask('¿Y ahora qué me recomiendas?');
       await walk.until('he answers again', () => _speaking, seconds: 25);
@@ -214,24 +225,52 @@ class _Tour {
       await walk.pause(2);
       await walk.picture('end');
     });
+    await walk.step('first-day', () async {
+      // What somebody sees who has just installed it.
+      runApp(const SizedBox());
+      await walk.pause(1);
+      await store.clear();
+      runApp(const MyApp());
+      final accept = find.text('ACEPTAR Y CONTINUAR');
+      await walk.until('the privacy notice opens', () => walk.seen(accept), seconds: 30);
+      await walk.pause(2);
+      await walk.picture('privacy');
+      await walk.tap(find.byType(Checkbox));
+      await walk.tap(accept);
+      await walk.until('it closes', () => !walk.seen(accept));
+      await walk.pause(6);
+      await walk.picture('first-map');
+    });
   }
 
   Future<void> _listening() async {
     // The upper part of the screen is Boro; touching him is talking to him.
     final boro = walk.tester.getRect(_named('BoroCharacter').last);
-    await walk.tester.tapAt(Offset(boro.center.dx, boro.top + boro.height * .62));
-    await walk.pause(2.2);
+    Future<void> touch() => walk.tester.tapAt(Offset(boro.center.dx, boro.top + boro.height * .62));
+    bool says(String words) => '${walk.scene()['status']}'.contains(words);
+    await touch();
+    // This Mac has no microphone: the app tries every ear of the phone, and says so.
+    for (var i = 0; i < 24 && !says('pausa') && !says('Te escucho'); i++) {
+      await walk.pause(.5);
+    }
     walk.note('real ear', walk.scene()['status']);
+    await walk.picture('real-ear');
+    // What follows is what a phone with a microphone would tell.
+    Ear.pretend = true;
+    await touch();
+    await walk.until('he listens', () => says('Te escucho'));
+    await walk.pause(.8);
     await walk.picture('listening');
-    // A simulator hears nothing. What follows is what the phone would tell.
-    hearsStatus('listening');
-    await walk.pause(.6);
-    await walk.picture('listening-pretended');
-    hearsWords('llévame al parque');
+    hearsWords('qué tengo');
     await walk.pause(1);
     walk.note('hears', walk.scene()['status']);
     await walk.picture('hearing');
-    hearsWords('');
+    hearsWords('¿Qué tengo cerca?', last: true);
+    await walk.until('he answers what he heard',
+        () => walk.seen(find.textContaining('Cerca tienes la Catedral')), seconds: 25);
+    await walk.until('he says it', () => _speaking, seconds: 25);
+    await walk.picture('spoken-question');
+    await _quiet();
   }
 
   Future<void> _walk() async {
@@ -240,8 +279,14 @@ class _Tour {
     await walk.until('the walk opens', () => walk.seen(find.text('Tu ruta en TourMaps')), seconds: 60);
     await walk.pause(5);
     await walk.picture('walk');
-    await walk.tap(find.byType(BackButton));
+    if (_boro) {
+      // With the walk on top he is called by his name, as on any other screen.
+      hearsName('Boro, ¿qué tengo cerca?');
+    } else {
+      await walk.tap(find.byType(BackButton));
+    }
     await walk.until('the conversation is back', () => _chatting);
+    if (_boro) await walk.until('he answers the call', () => _speaking, seconds: 25);
     await walk.pause(1);
     await walk.picture('walk-in-chat');
     await _quiet();
@@ -335,7 +380,8 @@ class _Tour {
     await walk.tap(_named('TourmapsRouteBanner'));
     await walk.pause(2);
     await walk.picture('another-screen');
-    hearsName('Boro, ¿qué me recomiendas para empezar?');
+    // The phone often writes another word for his name.
+    hearsName('Oro, ¿qué me recomiendas para empezar?');
     await walk.until('he answers on another screen', () => _chatting, seconds: 10);
     await walk.until('he speaks', () => _speaking, seconds: 25);
     await walk.picture('called-on-another-screen');
