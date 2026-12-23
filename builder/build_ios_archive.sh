@@ -13,7 +13,15 @@ out="$RUNNER_TEMP/tourmaps-ios-out"
 mkdir "$work" "$out"
 log="$work/private.log"
 : > "$log"
-openssl3=/opt/homebrew/opt/openssl@3/bin/openssl
+# Both kinds of free Mac have the same Xcode and make the same archive.
+case "$(uname -m)" in
+  arm64) brew=/opt/homebrew chip=arm64 flutter=flutter_macos_arm64_3.47.5-stable.zip
+    flutter_sha=d4dd908b5f8f65515831b6d68ae33307a813f2b68947dded7a1994ee5ea7cead ;;
+  x86_64) brew=/usr/local chip=x64 flutter=flutter_macos_3.47.5-stable.zip
+    flutter_sha=a7893bb0feecd8bd066f4f7e850356f896a6fc3b862e6c506d21c76691a66b72 ;;
+  *) exit 1 ;;
+esac
+openssl3="$brew/opt/openssl@3/bin/openssl"
 seal() { "$openssl3" cms -encrypt -binary -stream -aes-256-cbc -outform DER -in "$1" -out "$2" "$builder/ios_recipient.pem"; }
 finish() {
   code=$?
@@ -51,19 +59,19 @@ unset GIT_SSH_COMMAND
 step tools
 # Apple accepts the iOS 26 SDK until April 2027 (ITMS-90725); 27.2 matches build 103.
 case "$RUNNER_IMAGE" in
-  macos-26) xcode=26.6 ;;
+  macos-26 | macos-26-intel) xcode=26.6 ;;
   xcode-27) xcode=27.2 ;;
   *) exit 1 ;;
 esac
 sudo xcode-select -s "/Applications/Xcode_$xcode.app"
 [[ "$(xcodebuild -version | head -1)" == "Xcode $xcode" ]]
 curl --fail --silent --show-error --location --retry 3 -o "$work/flutter.zip" \
-  https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.47.5-stable.zip
-echo "d4dd908b5f8f65515831b6d68ae33307a813f2b68947dded7a1994ee5ea7cead  $work/flutter.zip" | shasum -a 256 -c - >>"$log"
+  "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$flutter"
+echo "$flutter_sha  $work/flutter.zip" | shasum -a 256 -c - >>"$log"
 unzip -q "$work/flutter.zip" -d "$work"
 rm "$work/flutter.zip"
-node_bin="$(ls -d "$RUNNER_TOOL_CACHE"/node/22.*/arm64/bin | tail -1)"
-python_bin="$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/arm64/bin | tail -1)"
+node_bin="$(ls -d "$RUNNER_TOOL_CACHE"/node/22.*/"$chip"/bin | tail -1)"
+python_bin="$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/"$chip"/bin | tail -1)"
 "$python_bin/python3" -m venv "$work/venv"
 "$work/venv/bin/pip" install --quiet --disable-pip-version-check codemagic-cli-tools==0.73.3 >>"$log" 2>&1
 export GEM_HOME="$work/gems" GEM_PATH="$work/gems"

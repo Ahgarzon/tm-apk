@@ -153,11 +153,11 @@ def check():
             rows += [{'result': f'{mac}-{x}', 'mac': mac, 'xcode': xcode, 'phones': x} for x in chosen]
         elif chosen:
             rows.append({'result': mac, 'mac': mac, 'xcode': xcode, 'phones': ' '.join(chosen)})
-    if asked.get('store_checks') is True:  # the Mac and Xcode of the store archive
-        rows.append({'result': 'store', 'mac': 'macos-26', 'xcode': MACS['macos-26'][0], 'phones': STORE})
-    if asked.get('hearing') in (True, 'macos-26-intel'):  # only macOS 26 lets a program have that recognizer
-        mac = 'macos-26' if asked['hearing'] is True else asked['hearing']
-        rows.append({'result': HEARING, 'mac': mac, 'xcode': MACS[mac][0], 'phones': HEARING})
+    if asked.get('store_checks') in (True, 'macos-26-intel'):  # the Mac and Xcode of the store archive
+        mac = 'macos-26' if asked['store_checks'] is True else asked['store_checks']
+        rows.append({'result': 'store', 'mac': mac, 'xcode': MACS[mac][0], 'phones': STORE})
+    if asked.get('hearing') is True:  # Apple gives that recognizer to macOS 26, and not to an Intel Mac
+        rows.append({'result': HEARING, 'mac': 'macos-26', 'xcode': MACS['macos-26'][0], 'phones': HEARING})
     if not rows or not set(phones) <= {x for mac in macs for x in MACS[mac][1]}:
         raise RuntimeError('phones must be names of builder/ios_simulators.py')
     print('App commit:', commit, *(f'| {x["mac"]}: {x["phones"]}' for x in rows))
@@ -202,9 +202,12 @@ def rehearse(env):
     recipe, plain = 'tourmaps-ci/ios', ('--no-codesign', '--no-pub', '-t', 'lib/main.dart')
     phone = next(x['udid'] for system in json.loads(simctl('list', 'devices', 'available', '--json'))['devices'].values()
                  for x in system if x['name'].startswith('iPhone'))
-    node = sorted(Path(os.environ['RUNNER_TOOL_CACHE']).glob('node/22.*/*/bin'))[-1]
+    node, python = (sorted(Path(os.environ['RUNNER_TOOL_CACHE']).glob(x))[-1] for x in ('node/22.*/*/bin', 'Python/3.13.*/*/bin/python3'))
+    env = {k: v for k, v in env.items() if not k.startswith('FLUTTER_XCODE_')}  # the archive is for a real iPhone
     env, locks, bad = {**env, 'PATH': f'{node}:{env["PATH"]}'}, {name: sha256(APP / name) for name in LOCKS}, 0
     for label, count, *command in (
+            ('signing-tools', None, 'bash', '-c', '"$0" -m venv "$1" && "$1/bin/pip" install --quiet '
+             '--disable-pip-version-check codemagic-cli-tools==0.73.3 && "$1/bin/xcode-project" --help', python, WORK / 'venv'),
             ('node-tests', r'pass (\d+)', 'node', '--test',
              *sorted(x.relative_to(APP) for x in (APP / recipe).glob('*.test.mjs'))),
             ('guard-tests', r'Ran (\d+)', 'python3', f'{recipe}/full_release_guard_test.py'),
@@ -220,7 +223,8 @@ def rehearse(env):
              '-scheme', 'Runner', '-onlyUsePackageVersionsFromResolvedFile'),
             ('native-tests', r'Executed (\d+) test', 'xcodebuild', 'test', '-parallel-testing-enabled', 'NO',
              '-workspace', 'ios/Runner.xcworkspace', '-scheme', 'Runner', '-configuration', 'Debug',
-             '-destination', f'id={phone}', 'CODE_SIGNING_ALLOWED=NO', 'FLUTTER_TARGET=lib/main.dart')):
+             '-destination', f'id={phone}', 'CODE_SIGNING_ALLOWED=NO', 'FLUTTER_TARGET=lib/main.dart'),
+            ('release', None, 'flutter', 'build', 'ios', '--release', *plain)):
         started, folder = time.monotonic(), APP / 'ios' if label == 'pods' else APP
         good = quiet(label, *command, cwd=folder, env=env, limit=60 * 60) == 0
         said = re.findall(count, (PRIVATE / f'{label}.log').read_text(encoding='utf-8', errors='replace')) if count else []

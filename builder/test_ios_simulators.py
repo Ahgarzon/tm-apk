@@ -64,16 +64,16 @@ class Asked(unittest.TestCase):
         said = self.check({'source_commit': 'a' * 40, 'macs': [], 'store_checks': True})
         self.assertEqual(json.loads(said['macs']), [
             {'result': 'store', 'mac': 'macos-26', 'xcode': '26.6', 'phones': 'store-checks'}])
-        for asked, mac in ((True, 'macos-26'), ('macos-26-intel', 'macos-26-intel')):
-            said = self.check({'source_commit': 'a' * 40, 'macs': [], 'hearing': asked})
-            self.assertEqual([(x['mac'], x['phones']) for x in json.loads(said['macs'])], [(mac, 'hearing')])
+        said = self.check({'source_commit': 'a' * 40, 'macs': [], 'store_checks': 'macos-26-intel'})
+        self.assertEqual([(x['mac'], x['phones']) for x in json.loads(said['macs'])], [('macos-26-intel', 'store-checks')])
+        said = self.check({'source_commit': 'a' * 40, 'macs': [], 'hearing': True})
+        self.assertEqual([(x['mac'], x['phones']) for x in json.loads(said['macs'])], [('macos-26', 'hearing')])
 
     def test_nothing_but_a_full_commit_and_known_names(self):
         good = {'source_commit': 'a' * 40}
         for request in ({'source_commit': 'main'}, {'source_commit': 'a' * 39}, {'source_commit': None},
                         {**good, 'macs': ['macos-26-xlarge']}, {**good, 'phones': ['$(id)']},
-                        {**good, 'macs': ['xcode-27'], 'phones': ['small']}, {**good, 'macs': []},
-                        {**good, 'macs': [], 'hearing': 'macos-26-xlarge'}):
+                        {**good, 'macs': ['xcode-27'], 'phones': ['small']}, {**good, 'macs': []}):
             with self.assertRaises(RuntimeError):
                 self.check(request)
 

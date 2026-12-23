@@ -23,12 +23,13 @@ on:
         required: true
         type: string
       runner:
-        description: Free Mac image. macos-26 (Xcode 26.6) has the capacity; xcode-27 is a beta image
+        description: Free Mac image, macos-26 by default. macos-26-intel is slower, for when GitHub has no Apple chip free
         required: false
         default: macos-26
         type: choice
         options:
           - macos-26
+          - macos-26-intel
           - xcode-27
 permissions:
   contents: write

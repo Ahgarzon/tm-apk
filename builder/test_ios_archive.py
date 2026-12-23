@@ -4,6 +4,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from ios_simulators import FLUTTER
+
 ROOT = Path(__file__).resolve().parents[1]
 FLOW = (ROOT / '.github/workflows/ios-store-archive.yml').read_text()
 SCRIPT = (ROOT / 'builder/build_ios_archive.sh').read_text()
@@ -20,7 +22,7 @@ class IosArchive(unittest.TestCase):
         self.assertIn('runs-on: ${{ inputs.runner }}\n', FLOW)
         # Only standard images: larger runners are billed even in public repositories.
         options = re.search(r'options:\n((?:          - .*\n)+)', FLOW)[1]
-        self.assertEqual(re.findall(r'- (\S+)', options), ['macos-26', 'xcode-27'])
+        self.assertEqual(re.findall(r'- (\S+)', options), ['macos-26', 'macos-26-intel', 'xcode-27'])
         self.assertIn('default: macos-26', FLOW)
 
     def test_inputs_reach_the_shell_only_as_environment(self):
@@ -47,6 +49,12 @@ class IosArchive(unittest.TestCase):
         self.assertNotIn('set -x', SCRIPT)
         self.assertIn('BEGIN CERTIFICATE', (ROOT / 'builder/ios_recipient.pem').read_text())
         self.assertNotIn('PRIVATE KEY', (ROOT / 'builder/ios_recipient.pem').read_text())
+
+    def test_every_mac_uses_the_reviewed_flutter(self):
+        # The same two files that the simulators use, each one with its own digest.
+        for archive, digest in FLUTTER.values():
+            self.assertRegex(SCRIPT, rf'flutter={re.escape(archive)}\n\s+flutter_sha={digest} ;;')
+        self.assertIn('echo "$flutter_sha  $work/flutter.zip" | shasum -a 256 -c -', SCRIPT)
 
     def test_does_not_upload_to_apple(self):
         for word in ('altool', 'app-store-connect', 'APP_STORE_CONNECT'):
