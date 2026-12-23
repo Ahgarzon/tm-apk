@@ -104,6 +104,7 @@ class _StoreTour {
     await walk.step('mapa', _map);
     await walk.step('boro-saludo', _greeting);
     await walk.step('boro-respuesta', () => _answer('boro-respuesta', '¿Qué es la Torre del Reloj?', 'es'));
+    await walk.step('boro-cerca', () => _answer('boro-cerca', '¿Qué puedo visitar cerca de mí?', 'es'));
     await walk.step('ruta', _route);
     await walk.step('lugar', () async {
       for (final (id, name) in [(48, 'torre'), (104, 'humilladero'), (35, 'ermita')]) {
