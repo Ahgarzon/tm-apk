@@ -11,6 +11,11 @@ on:
         required: true
         default: macos-26 xcode-27
         type: string
+      store_checks:
+        description: Also run what the store archive checks before it signs
+        required: true
+        default: true
+        type: boolean
   push:
     # Until this file is in main nobody can start it by hand: pushing a new
     # request does it.
@@ -43,6 +48,7 @@ jobs:
         env:
           REQUESTED_COMMIT: ${{ inputs.source_commit }}
           REQUESTED_MACS: ${{ inputs.macs }}
+          REQUESTED_STORE_CHECKS: ${{ inputs.store_checks }}
         run: python3 builder/ios_simulators.py check
   walk:
     needs: check
@@ -82,7 +88,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: walk-${{ matrix.mac }}
+          name: walk-${{ matrix.result }}
           path: ${{ runner.temp }}/ios-simulators/sealed/walk.cms
           if-no-files-found: error
           retention-days: 3

@@ -5,6 +5,9 @@ of MACS compiles one exact commit with the walk of builder/ios_walk, which goes
 through the whole app with a pretend assistant, and does it on its own phones
 while this program takes the pictures from outside.
 
+With store_checks one more Mac runs what the store archive checks before it
+signs: all the tests of the app and the native ones. Better to know it here.
+
 The source is private and those logs are public: they show only fixed names and
 numbers. Pictures, videos, reports and logs leave encrypted for
 ios_simulators_recipient.pem and are kept three days.
@@ -56,6 +59,7 @@ MACS = {
         'large': ('iPhone 18 Pro Max', '27.2'), 'tablet': ('iPad Pro 13-inch (M5)', '27.2')}),
 }
 MACS['macos-26-intel'] = MACS['macos-26']  # slower, but free when the others are all taken
+STORE = 'store-checks'
 CLOSED = 'THE APP CLOSED BY ITSELF'
 WALK_LIMIT = 20 * 60  # for each phone; the job allows more, so a stuck walk still leaves its pictures
 
@@ -119,10 +123,11 @@ def sha256(file):
 def check():
     """The commit, the Macs and the phones, asked by hand or written in the pushed request."""
     if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
-        asked = {'source_commit': os.environ['REQUESTED_COMMIT'], 'macs': os.environ['REQUESTED_MACS'].split()}
+        asked = {'source_commit': os.environ['REQUESTED_COMMIT'], 'macs': os.environ['REQUESTED_MACS'].split(),
+                 'store_checks': os.environ['REQUESTED_STORE_CHECKS'] == 'true'}
     else:
         asked = json.loads((BUILDER / 'requests/ios-simulators.json').read_text(encoding='utf-8'))
-    commit, macs, phones = asked['source_commit'], asked.get('macs') or ['macos-26', 'xcode-27'], asked.get('phones') or []
+    commit, macs, phones = asked['source_commit'], asked.get('macs', ['macos-26', 'xcode-27']), asked.get('phones') or []
     if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit):
         raise RuntimeError('source_commit must be the full SHA of a commit of the app')
     rows = []
@@ -131,7 +136,9 @@ def check():
             raise RuntimeError('macs must be names of builder/ios_simulators.py: ' + ' '.join(MACS))
         xcode, own = MACS[mac]
         if chosen := [x for x in own if not phones or x in phones]:
-            rows.append({'mac': mac, 'xcode': xcode, 'phones': ' '.join(chosen)})
+            rows.append({'result': mac, 'mac': mac, 'xcode': xcode, 'phones': ' '.join(chosen)})
+    if asked.get('store_checks') is True:  # the Mac and Xcode of the store archive
+        rows.append({'result': 'store', 'mac': 'macos-26', 'xcode': MACS['macos-26'][0], 'phones': STORE})
     if not rows or not set(phones) <= {x for mac in macs for x in MACS[mac][1]}:
         raise RuntimeError('phones must be names of builder/ios_simulators.py')
     print('App commit:', commit, *(f'| {x["mac"]}: {x["phones"]}' for x in rows))
@@ -145,6 +152,8 @@ def build():
     quiet('mac', 'sudo', '-n', 'mdutil', '-a', '-i', 'off')  # nobody will search this Mac
     source(os.environ['SOURCE_COMMIT'])
     env = tools()
+    if os.environ['PHONES'] == STORE:
+        return rehearse(env)
     # The walk is not part of the app: it goes in here and never leaves.
     shutil.copytree(BUILDER / 'ios_walk', APP / 'integration_test')
     walk = 'integration_test/boro_device_test.dart'
@@ -165,6 +174,41 @@ def build():
         # The store archive has its own guard. Here it only says that this walk is not with the same packages.
         print('NOTE: compiling changed', *changed)
         quiet('locks', 'git', '-C', APP, 'diff', '--', *LOCKS)
+
+
+def rehearse(env):
+    """The checks of the store archive that need no key, all of them even if one fails."""
+    recipe, plain = 'tourmaps-ci/ios', ('--no-codesign', '--no-pub', '-t', 'lib/main.dart')
+    phone = next(x['udid'] for system in json.loads(simctl('list', 'devices', 'available', '--json'))['devices'].values()
+                 for x in system if x['name'].startswith('iPhone'))
+    node = sorted(Path(os.environ['RUNNER_TOOL_CACHE']).glob('node/22.*/*/bin'))[-1]
+    env, locks, bad = {**env, 'PATH': f'{node}:{env["PATH"]}'}, {name: sha256(APP / name) for name in LOCKS}, 0
+    for label, count, *command in (
+            ('node-tests', r'pass (\d+)', 'node', '--test',
+             *sorted(x.relative_to(APP) for x in (APP / recipe).glob('*.test.mjs'))),
+            ('guard-tests', r'Ran (\d+)', 'python3', f'{recipe}/full_release_guard_test.py'),
+            ('signing-tests', r'Ran (\d+)', 'python3', f'{recipe}/manual_signing_test.py'),
+            ('upload-audit', None, 'node', f'{recipe}/source-upload-audit.mjs', '.'),
+            ('packages', None, 'flutter', 'pub', 'get', '--enforce-lockfile'),
+            ('flutter-tests', r'\+(\d+)', 'flutter', 'test', '--no-pub',
+             '--dart-define=TOURMAPS_API_BASE_URL=https://api.example.invalid/api'),
+            ('analysis', None, 'flutter', 'analyze', '--no-pub', '--no-fatal-infos', '--no-fatal-warnings'),
+            ('project', None, 'flutter', 'build', 'ios', '--config-only', '--debug', *plain),
+            ('pods', None, 'pod', 'install', '--deployment', '--project-directory=ios'),
+            ('swift-packages', None, 'xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/Runner.xcworkspace',
+             '-scheme', 'Runner', '-onlyUsePackageVersionsFromResolvedFile'),
+            ('native-tests', r'Executed (\d+) test', 'xcodebuild', 'test', '-parallel-testing-enabled', 'NO',
+             '-workspace', 'ios/Runner.xcworkspace', '-scheme', 'Runner', '-configuration', 'Debug',
+             '-destination', f'id={phone}', 'CODE_SIGNING_ALLOWED=NO', 'FLUTTER_TARGET=lib/main.dart')):
+        started, good = time.monotonic(), quiet(label, *command, cwd=APP, env=env, limit=60 * 60) == 0
+        said = re.findall(count, (PRIVATE / f'{label}.log').read_text(encoding='utf-8', errors='replace')) if count else []
+        print(f'{"ok " if good else "BAD"} {label:<14} {time.monotonic() - started:5.0f} s',
+              *([f'{max(map(int, said))} passed or ran'] if said else []))
+        bad += not good
+    if changed := [name for name in LOCKS if locks[name] != sha256(APP / name)]:
+        print('BAD the store archive refuses a changed lock file:', *changed)
+        quiet('locks', 'git', '-C', APP, 'diff', '--', *LOCKS)
+    return 1 if bad or changed else 0
 
 
 def source(commit):
@@ -329,6 +373,8 @@ class Phone:
 
 
 def walk(names):
+    if names == STORE:
+        return 0
     mac, chosen = os.environ['MAC'], names.split()
     codes = [walk_on(name, *MACS[mac][1][name]) for name in chosen]
     return max(codes)
@@ -447,6 +493,9 @@ def read(run_id, folder=None):
                 lines, bad = summary(json.loads(report.read_text(encoding='utf-8')) if report.is_file() else None, private=True)
                 print(f'\n{phone.name}', *lines, sep='\n')
                 code = max(code, bad)
+            for log in sorted(target.glob('*-tests.log')):
+                failed = re.findall(r'^.*(?:\[E\]|^not ok|✖|^FAIL:|^ERROR:|error: -\[).*$', log.read_text(encoding='utf-8', errors='replace'), re.M)
+                print(log.stem, *(dict.fromkeys(failed) or ['no failures']), sep='\n  ')
     return code
 
 

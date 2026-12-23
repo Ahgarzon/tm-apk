@@ -55,13 +55,17 @@ class Asked(unittest.TestCase):
         self.assertEqual([x['mac'] for x in json.loads(said['macs'])], ['macos-26', 'xcode-27'])
         self.assertEqual(json.loads(said['macs'])[0]['phones'].split(), list(simulators.MACS['macos-26'][1]))
         said = self.check({'source_commit': 'a' * 40, 'macs': ['macos-15', 'xcode-27'], 'phones': ['small']})
-        self.assertEqual(json.loads(said['macs']), [{'mac': 'macos-15', 'xcode': '26.3', 'phones': 'small'}])
+        self.assertEqual(json.loads(said['macs']), [
+            {'result': 'macos-15', 'mac': 'macos-15', 'xcode': '26.3', 'phones': 'small'}])
+        said = self.check({'source_commit': 'a' * 40, 'macs': [], 'store_checks': True})
+        self.assertEqual(json.loads(said['macs']), [
+            {'result': 'store', 'mac': 'macos-26', 'xcode': '26.6', 'phones': 'store-checks'}])
 
     def test_nothing_but_a_full_commit_and_known_names(self):
         good = {'source_commit': 'a' * 40}
         for request in ({'source_commit': 'main'}, {'source_commit': 'a' * 39}, {'source_commit': None},
                         {**good, 'macs': ['macos-26-xlarge']}, {**good, 'phones': ['$(id)']},
-                        {**good, 'macs': ['xcode-27'], 'phones': ['small']}):
+                        {**good, 'macs': ['xcode-27'], 'phones': ['small']}, {**good, 'macs': []}):
             with self.assertRaises(RuntimeError):
                 self.check(request)
 
