@@ -191,8 +191,9 @@ def build():
         'TOURMAPS_FIREBASE_DATABASE_URL=https://nothing-here.example.invalid')]
     options = dict(cwd=APP, env=env)
     must('The locked packages could not be installed', 'packages', 'flutter', 'pub', 'get', '--enforce-lockfile', **options)
+    # It fetches the Swift packages, Firebase among them: on a slow network ten minutes were not enough.
     must('The Xcode project could not be prepared', 'xcode-project', 'flutter', 'build', 'ios', '--config-only', '--debug',
-         '--no-codesign', '--no-pub', '-t', walk, *defines, **options)
+         '--no-codesign', '--no-pub', '-t', walk, *defines, limit=30 * 60, **options)
     must('The locked pods could not be installed', 'pods', 'pod', 'install', '--deployment', cwd=APP / 'ios', env=env)
     must('The app did not compile', 'compile', 'flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub', '-t', walk,
          *defines, limit=45 * 60, **options)
