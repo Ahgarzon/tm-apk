@@ -1,0 +1,82 @@
+name: TourMaps pictures for Google Play
+# One phone and one tablet on free runners. It publishes nothing, and its pictures leave encrypted.
+on:
+  push:
+    branches: ['claude/boro-publico-tienda-android']
+    paths: [builder/requests/android-store.json]
+permissions:
+  contents: read
+concurrency:
+  group: tourmaps-store-pictures-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.actor_id == '114458437'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      visits: ${{ steps.plan.outputs.visits }}
+      apk_run: ${{ steps.plan.outputs.apk_run }}
+      questions: ${{ steps.plan.outputs.questions }}
+    steps:
+      - name: Read only this public builder at this exact revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Check the request
+        id: plan
+        run: python3 builder/android_store.py plan
+  visit:
+    needs: plan
+    name: ${{ matrix.device }}-${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.visits) }}
+    env:
+      SEALED: ${{ github.workspace }}/sealed
+    steps:
+      - name: Read only this public builder at this exact revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Get the sealed APKs of an earlier run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sealed-apks
+          path: ${{ env.SEALED }}
+          run-id: ${{ needs.plan.outputs.apk_run }}
+          github-token: ${{ github.token }}
+      - name: Go through the app
+        env:
+          DEVICE: ${{ matrix.device }}
+          PART: ${{ matrix.part }}
+          STEPS: ${{ matrix.steps }}
+          APK_RUN: ${{ needs.plan.outputs.apk_run }}
+          QUESTIONS: ${{ needs.plan.outputs.questions }}
+          TOURMAPS_PILOT_KEYSTORE_B64: ${{ secrets.TOURMAPS_PILOT_KEYSTORE_B64 }}
+        run: python3 builder/android_store.py visit
+      - name: Keep the encrypted pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tienda-${{ matrix.device }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/android-matrix/private-log.cms
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 3
