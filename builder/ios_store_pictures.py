@@ -130,6 +130,8 @@ def leg(number):
             state['done'] = list(asked['phones'][mac])  # if it does not compile there is nothing to walk with
             STATE.write_text(json.dumps(state))
             env = json.loads((base.WORK / 'env.json').read_text())
+            for known in state['phones'].values():  # with a phone on, Xcode has no room and does not even answer
+                base.quiet('simctl', 'xcrun', 'simctl', 'shutdown', known, limit=120)
             base.must('The app did not compile', 'compile', 'flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub',
                       '-t', WALK, *DEFINES, cwd=base.APP, env=env, limit=45 * 60)
             state.update(built=True, done=[])
