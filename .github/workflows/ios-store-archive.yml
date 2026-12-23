@@ -37,8 +37,10 @@ jobs:
   archive:
     if: github.actor_id == '114458437' && github.ref == 'refs/heads/main'
     environment: ios-signing
+    # One archive per kind of Mac: while one waits in the queue, another kind can
+    # start. Nothing is uploaded here; the server takes the single run it is given.
     concurrency:
-      group: tourmaps-ios-store-archive
+      group: tourmaps-ios-store-archive-${{ inputs.runner }}
       cancel-in-progress: false
     runs-on: ${{ inputs.runner }}
     # The free Mac compiles Firebase twice (simulator tests, then the App Store
