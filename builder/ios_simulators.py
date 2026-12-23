@@ -76,6 +76,7 @@ CALLS = {  # the language that the app asks for, and how a visitor calls him
 NOT_PEOPLE = {'Albert', 'Bad News', 'Bahh', 'Bells', 'Boing', 'Bubbles', 'Cellos', 'Good News', 'Jester', 'Organ', 'Superstar',
               'Trinoids', 'Whisper', 'Wobble', 'Zarvox'}
 CLOSED = 'THE APP CLOSED BY ITSELF'
+BLIND = 'THIS MAC NO LONGER SEES THE PHONE (the simulator failed, not the app): walk it again on another'
 # An Intel Mac needs a minute or more for each picture, and a video never ends there.
 SLOW = platform.machine() == 'x86_64'
 # For each phone; the job allows more, so a stuck walk still leaves its pictures.
@@ -441,7 +442,7 @@ class Phone:
 
     def walk(self, limit=WALK_LIMIT):
         """Serves the walk until it says that it finished. Why it did not, if so."""
-        started, self.process = time.monotonic(), self.launch()
+        started, self.process, unseen = time.monotonic(), self.launch(), 0
         while time.monotonic() - started < limit:
             for ask in sorted(self.folder.glob('*.ask')):
                 wants = json.loads(ask.read_text(encoding='utf-8'))
@@ -453,6 +454,10 @@ class Phone:
                 ask.unlink()
                 if wants['do'] == 'finish':
                     return None
+                if wants['do'] == 'picture':  # the simulator takes it, not the app
+                    unseen = 0 if done else unseen + 1
+                    if unseen == 4:
+                        return BLIND
             if not self.open():
                 return CLOSED
             time.sleep(.04)

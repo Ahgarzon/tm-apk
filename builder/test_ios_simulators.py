@@ -93,7 +93,7 @@ class Pretended(simulators.Phone):
         self.did.append((what, name))
         if what == 'broken':
             raise RuntimeError('simctl io failed')
-        return True
+        return name != 'dark'
 
 
 class Outside(unittest.TestCase):
@@ -125,6 +125,13 @@ class Outside(unittest.TestCase):
     def test_says_when_the_app_closes_or_never_ends(self):
         self.assertEqual(Pretended(self.folder, lives=False).walk(limit=5), 'THE APP CLOSED BY ITSELF')
         self.assertEqual(Pretended(self.folder).walk(limit=.1), 'OUT OF TIME')
+
+    def test_stops_when_the_mac_no_longer_sees_the_phone(self):
+        phone = Pretended(self.folder)
+        for number, name in enumerate(['dark'] * 3 + ['map'] + ['dark'] * 5):
+            self.ask(number, 'picture', name)
+        self.assertEqual(phone.walk(limit=20), simulators.BLIND)
+        self.assertEqual(len(phone.did), 8)
 
     def test_a_name_never_leaves_the_folder(self):
         phone = simulators.Phone.__new__(simulators.Phone)
