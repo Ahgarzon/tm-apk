@@ -7,8 +7,7 @@ on:
         required: true
         type: string
   push:
-    # Until this file is in main nobody can start it by hand: pushing a new
-    # request does it.
+    # The other way to start it from a branch: push a new request.
     branches: ['claude/boro-publico-*']
     paths: ['builder/requests/app-tests.json']
 permissions:
