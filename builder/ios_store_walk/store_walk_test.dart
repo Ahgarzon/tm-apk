@@ -144,8 +144,12 @@ class _StoreTour {
       for (final id in [48, 43, 104, 35, 93, 95, 50, 25]) {
         await PlanService().guardarLugar(await _place(id));
       }
+      // The plan asks for the position in the same way as the event does, and
+      // without it the places stay as they were saved, not by nearness.
+      Handset.noEvent = false;
       await walk.open(() => const MiPlanScreen());
       await walk.whenDrawn();
+      Handset.noEvent = true;
       await walk.shoot('mi-plan', times: 1);
       await walk.tap(find.text('VER MI RUTA OPTIMIZADA'));
       await walk.whenDrawn(after: 6);
