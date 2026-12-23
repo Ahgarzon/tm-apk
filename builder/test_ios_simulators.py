@@ -212,7 +212,7 @@ class Listener(unittest.TestCase):
                 phone.private, phone.log = Path(name), Path(name) / 'app.log'
 
                 def walk():
-                    self.assertIn('guide', (phone.folder / 'outside').read_text())
+                    self.assertEqual((phone.folder / 'outside').read_text(), 'guide')
                     self.assertTrue(os.environ['SIMCTL_CHILD_DYLD_INSERT_LIBRARIES'].endswith('ear.dylib'))
                     phone.log.write_text('\n'.join(['words of the app'] + [
                         json.dumps({'at': at, 'open': False, 'what': 'session'}) for at in closes]))

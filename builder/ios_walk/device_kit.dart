@@ -247,10 +247,10 @@ class Outside {
   late final String _told = _there ? File('${folder.path}/outside').readAsStringSync() : '';
 
   /// This Mac needs a minute or more for a picture.
-  late final bool slow = _told.contains('slow');
+  late final bool slow = _told == 'slow';
 
   /// This time only the guide of a place, with an ear that opens.
-  late final bool guide = _told.contains('guide');
+  late final bool guide = _told == 'guide';
 
   /// Whether it did it.
   Future<bool> ask(String what, [String name = '']) async {
