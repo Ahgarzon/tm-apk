@@ -170,13 +170,16 @@ def build():
 
 # ---- The table ----
 
-COLUMNS = {'instala': 'Instala', 'abre': 'Abre', 'respeta-un-no': 'Respeta un no', 'en-el-mapa': 'En el mapa', 'controles-libres': 'Controles libres',
-           'abre-el-chat': 'Abre el chat', 'responde': 'Responde', 'habla': 'Habla', 'oye-boro': 'Oye «Boro»',
-           'gira': 'Gira', 'sale-y-vuelve': 'Sale y vuelve', 'cierra-el-chat': 'Cierra', 'actualiza': 'Actualiza',
-           'recuerda': 'Recuerda', 'un-solo-nombre': 'Un solo nombre', 'sin-cierres': 'Sin cierres',
-           'sin-bloqueos': 'Sin bloqueos', 'sin-errores': 'Sin errores'}
+COLUMNS = {
+    'instala': 'Instala', 'abre': 'Abre', 'respeta-un-no': 'Respeta un no', 'en-el-mapa': 'En el mapa',
+    'controles-libres': 'Controles libres', 'abre-el-chat': 'Abre el chat', 'responde': 'Responde', 'habla': 'Habla',
+    'gira': 'Gira', 'sale-y-vuelve': 'Sale y vuelve', 'cierra-el-chat': 'Cierra', 'oye-boro': 'Oye «Boro»',
+    'en-otra-pantalla': 'También en Ciudades', 'actualiza': 'Actualiza', 'recuerda': 'Recuerda',
+    'un-solo-nombre': 'Un solo nombre', 'sin-cierres': 'Sin cierres', 'sin-bloqueos': 'Sin bloqueos',
+    'sin-errores': 'Sin errores',
+}
 # What may be left without checking where the emulator has no sound, no question was wanted or no microphone was given.
-OPTIONAL = {'responde', 'habla', 'oye-boro', 'recuerda'}
+OPTIONAL = {'responde', 'habla', 'oye-boro', 'en-otra-pantalla', 'recuerda'}
 
 
 def verdict(result):
@@ -205,7 +208,7 @@ def table_text(made, results):
         told = [f"{COLUMNS[column]}: {checks[column]['detail']}" for column in COLUMNS
                 if checks.get(column, {}).get('detail')]
         notes.append(f"- **{name}** ({result.get('renderer', 'sin datos')}, mapa de Google {result.get('maps_key', '–')}). "
-                     + '. '.join(told)
+                     + '. '.join(told + [result['ear']] if result.get('ear') else told)
                      + (f"\n  - «{made_one_line(result['answer'])}»" if result.get('answer') else ''))
     lines += ['', f'**{bad} teléfonos con algo por revisar.**' if bad else '**Todos los teléfonos pasaron.**', '', *notes, '',
               'Las capturas están en los archivos de esta ejecución durante 3 días.']

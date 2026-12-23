@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
 from xml.etree import ElementTree
 
@@ -66,12 +67,17 @@ def start_sound(env):
     try:
         b.run('sound-packages', ['sudo', '-n', 'apt-get', 'update'], timeout=180)
         b.run('sound-packages', ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends',
-                                 'pulseaudio', 'pulseaudio-utils'], timeout=180)
+                                 'pulseaudio', 'pulseaudio-utils', 'libpulse-dev', 'libasound2-plugins'], timeout=180)
         b.run('sound-server', ['pulseaudio', '--start', '--exit-idle-time=-1'], env=env, timeout=30)
         for cable in ('visitor', 'speaker'):
             b.run('sound-cable', ['pactl', 'load-module', 'module-null-sink', 'sink_name='+cable], env=env, timeout=30)
         b.run('sound-default', ['pactl', 'set-default-sink', 'speaker'], env=env, timeout=30)
         b.run('sound-default', ['pactl', 'set-default-source', 'visitor.monitor'], env=env, timeout=30)
+        (Path.home() / '.asoundrc').write_text('pcm.!default { type pulse }\nctl.!default { type pulse }\n')
+        b.run('sound-trial', ['bash', '-c', 'cd "$ANDROID_HOME/emulator"; ls -R lib64 | grep -i "pulse\\|asound"; '
+              'find . -name "qemu-system-x86_64*"; for f in $(find . -name "qemu-system-x86_64-headless" -o -name "libandroid-emu*.so"); do '
+              'echo "== $f"; strings -n 5 $f | grep -i "pulse\\|asound\\|QEMU_PA\\|QEMU_AUDIO\\|pa_context\\|pa_threaded" | sort -u | head -70; done; '
+              'echo "runtime=$XDG_RUNTIME_DIR"; ls -la "$XDG_RUNTIME_DIR/pulse"; pactl info'], env=env, timeout=60)
         return True
     except RuntimeError:
         print('Matrix: this runner has no sound; listening and speaking are not measured here.', flush=True)
@@ -79,15 +85,34 @@ def start_sound(env):
 
 
 def turn_on(device, env, sound):
-    emulator = subprocess.Popen(
-        [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-no-window',
-         '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-memory', str(device['memory']),
-         '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on', *(['-audio', 'pa', '-allow-host-audio'] if sound else ['-no-audio'])],
-        env=env, stdout=(b.LOG / 'emulator.log').open('ab'), stderr=subprocess.STDOUT)
+    """The emulator, its adb and whether it is really connected to the cables: one without them blocks the
+    app that listens. It only says in its own log that it could not."""
     adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
-    b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=240)
+    for driver in (*(('pa', 'alsa') if sound else ()), None):
+        log = b.LOG / f'emulator-{driver}.log'
+        emulator = subprocess.Popen(
+            [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-no-window',
+             '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-memory', str(device['memory']),
+             '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on',
+             *(['-audio', driver, '-allow-host-audio'] if driver else ['-no-audio'])],
+            env={**env, 'PULSE_LOG': '4'}, stdout=log.open('ab'), stderr=subprocess.STDOUT)
+        b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=240)
+        if not driver or 'Could not init' not in log.read_text(errors='replace'):
+            break
+        print(f'Matrix: the emulator has no sound with {driver}.', flush=True)
+        turn_off(emulator, adb, env)
     wait_until_booted(adb, env, emulator, timeout=480)
-    return emulator, adb
+    return emulator, adb, bool(driver)
+
+
+def turn_off(emulator, adb, env):
+    with contextlib.suppress(Exception):
+        subprocess.run([*adb, 'emu', 'kill'], env=env, capture_output=True, timeout=15)
+    with contextlib.suppress(Exception):
+        emulator.wait(timeout=20)
+    if emulator.poll() is None:
+        emulator.kill()
+        emulator.wait()
 
 
 def dress(phone, device, emulator):
@@ -112,9 +137,16 @@ def dress(phone, device, emulator):
                     'cmd uimode night '+('yes' if device['dark'] else 'no'), 'settings put system accelerometer_rotation 0',
                     'settings put system user_rotation 0'):
         phone.shell(command)
-    phone.stand_in_popayan()
+    threading.Thread(target=stand_still, args=(phone,), daemon=True).start()
     print(f'Matrix: phone calm after {wait_until_calm(phone.adb, phone.env)} s.', flush=True)
     phone.shell('logcat -c')
+
+
+def stand_still(phone):
+    """Old emulators only tell a position when it arrives, and a real GPS never stops telling it."""
+    while True:
+        phone.stand_in_popayan()
+        time.sleep(3)
 
 
 # ---- What is looked at ----
@@ -140,20 +172,21 @@ class Visit:
             yield
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             self.picture('fallo-'+check)
-            (b.LOG / f'screen-{check}.txt').write_text('\n'.join(map(str, self.phone.look())), encoding='utf-8')
+            self.phone.shell(f'kill -3 $(pidof {PACKAGE})')  # it writes down what each of its threads is doing
             self.told(check, False, str(error) if isinstance(error, RuntimeError) else 'timeout')
         else:
             if check not in self.result['checks']:
                 self.told(check, True)
 
     def picture(self, name):
-        image = self.phone.picture()
+        image, nodes = self.phone.picture(), self.phone.look()
+        file = f"{len(self.result['pictures'])+1:02}-{name}"
         if image:
-            file = f"{len(self.result['pictures'])+1:02}-{name}.png"
-            (OUT / file).write_bytes(image)
-            self.result['pictures'].append(file)
+            (OUT / (file+'.png')).write_bytes(image)
+            self.result['pictures'].append(file+'.png')
+        (b.LOG / (file+'.txt')).write_text('\n'.join(map(str, nodes)), encoding='utf-8')
         # Whatever the screen was, it must not call him by the old name.
-        for label in other_name(self.phone.look(), self.guide):
+        for label in other_name(nodes, self.guide):
             self.result['notes'].append(f'«{label[:160]}» en {name}')
 
     def launch(self):
@@ -209,7 +242,7 @@ def covered(nodes, guide, width):
             continue
         shared = max(0, min(right, d)-max(left, a)) * max(0, min(bottom, e)-max(top, c))
         if shared > .1*(d-a)*(e-c):
-            found.append((node.label or node.kind).split('\n')[0][:40])
+            found.append(f"{(node.label or node.kind).split(chr(10))[0][:40]} {round(100*shared/((d-a)*(e-c)))} %")
     return found
 
 
@@ -255,6 +288,24 @@ def recorder(visit):
             ear.wait(timeout=10)
 
 
+def write(visit, question):
+    """Letter by letter, as fingers do: a slow emulator loses some of a whole sentence."""
+    phone = visit.phone
+    for pause in (.1, .6):
+        for letter in question:
+            phone.ask('shell', 'input', 'text', letter.replace(' ', '%s'))
+            time.sleep(pause)
+        time.sleep(2)
+        visit.picture('escrito')
+        if not visit.chat(phone.look()):  # a keyboard that was never used shows its advice over the field
+            phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+        field = phone.until(visit.chat, 10)
+        if field and question in field.text:
+            return
+        phone.shell('input keyevent KEYCODE_MOVE_END'+' KEYCODE_DEL'*len(question))
+    raise RuntimeError('What is typed does not arrive')
+
+
 def ask_guide(visit):
     """One real question, typed and sent, and what he says."""
     phone, question = visit.phone, visit.device['question']
@@ -264,12 +315,8 @@ def ask_guide(visit):
     phone.tap(field)
     time.sleep(3)
     visit.picture('teclado')
-    phone.ask('shell', 'input text '+question.replace(' ', '%s'))
-    time.sleep(1)
+    write(visit, question)
     nodes = phone.look()
-    field = visit.chat(nodes)
-    if not field or question not in field.text:
-        raise RuntimeError('What is typed does not arrive')
     before = {node.label for node in nodes}
     button = next((node for node in nodes if node.label.split('\n')[0] in SEND), None)
     if not button:
@@ -304,21 +351,56 @@ def ask_guide(visit):
                f'{heard} s de sonido' if visit.sound else 'sin medir el sonido')
 
 
+def listens(visit, seconds):
+    return visit.phone.until(lambda nodes: any(word in node.label for node in on_map(nodes, visit.guide)[1]
+                                               for word in LISTENING), seconds)
+
+
+def close_audio_guide(visit):
+    """The app does not listen while it tells the story of the place in front. Its cross has no name."""
+    nodes = visit.phone.look()
+    title = next((node for node in nodes if node.label.startswith('AUDIO GUÍA')), None)
+    row = [node for node in nodes if title and node.package == PACKAGE and node.touch and not node.label
+           and title.box[0] < node.box[0] and node.box[1] < title.box[3] and title.box[1] < node.box[3]]
+    if row:
+        visit.phone.tap(max(row, key=lambda node: node.x))
+    return bool(row)
+
+
+def answers_to_his_name(visit, check):
+    """«Boro», said out loud by up to four recorded people. No question goes to the public assistant."""
+    # The app only promises it in Spanish, because that is the language of the ear that Android has.
+    missed = False if visit.device['language'].startswith('es') else None
+    for number, voice in enumerate(sorted(Path(__file__).parent.glob('android_matrix_boro*.wav')), 1):
+        subprocess.run(['paplay', '--device=visitor', str(voice)], env=visit.phone.env, capture_output=True, timeout=30)
+        if visit.phone.until(visit.chat, 12):
+            visit.picture(check)
+            return visit.told(check, True, f'a la {number}.ª vez')
+    return visit.told(check, missed, 'no respondió')
+
+
 def call_by_name(visit):
-    """«Boro», said out loud on the map. No question goes to the public assistant."""
+    """On the map and on another screen."""
     if not visit.sound or not visit.device['accept'] or visit.guide != 'Boro':
-        return visit.told('oye-boro', None, 'sin micrófono en esta prueba')
-    phone = visit.phone
-    if not phone.until(lambda nodes: any(word in node.label for _, bar in [on_map(nodes, visit.guide)] for node in bar
-                                         for word in LISTENING), 60):
-        return visit.told('oye-boro', False, 'no llegó a escuchar')
-    voices = sorted(Path(__file__).parent.glob('android_matrix_boro*.wav'))
-    for number, voice in enumerate(voices, 1):
-        subprocess.run(['paplay', '--device=visitor', str(voice)], env=phone.env, capture_output=True, timeout=30)
-        if phone.until(visit.chat, 12):
-            visit.picture('lo-llamaron')
-            return visit.told('oye-boro', True, f'a la {number}.ª vez')
-    visit.told('oye-boro', False, f'no respondió a {len(voices)} voces')
+        for check in ('oye-boro', 'en-otra-pantalla'):
+            visit.told(check, None, 'sin micrófono en esta prueba')
+        return
+    with visit.step('oye-boro'):
+        visit.back_to_map()
+        if not listens(visit, 20) and close_audio_guide(visit):
+            visit.result['ear'] = 'solo escuchó al cerrar la audioguía'
+        if not listens(visit, 60):
+            raise RuntimeError('He never got to listen')
+        answers_to_his_name(visit, 'oye-boro')
+    with visit.step('en-otra-pantalla'):
+        visit.back_to_map()
+        cities = visit.phone.until(lambda nodes: next((node for node in nodes if node.label.startswith('Ciudades')), None), 10)
+        if not cities:
+            raise RuntimeError('The cities are not in the bar')
+        visit.phone.tap(cities)
+        time.sleep(8)
+        visit.picture('ciudades')
+        answers_to_his_name(visit, 'en-otra-pantalla')
 
 
 def turn(visit, sideways):
@@ -339,8 +421,6 @@ def first_visit(visit, apk):
         met = reach_map(phone, visit.guide)
         visit.result['met'] = met
         visit.told('abre', 'privacy-accepted' in met, f"{sum(word.startswith('permission-') for word in met)} permisos")
-        visit.told('respeta-un-no', 'permission-asked-too-much' not in met, '' if 'permission-asked-too-much' not in met
-                   else f"insistió {met.count('permission-refused')} veces")
     width, height = [round(device[side]*device['density']/160) for side in ('width', 'height')]
     with visit.step('en-el-mapa'):
         time.sleep(5)
@@ -396,9 +476,7 @@ def first_visit(visit, apk):
         turn(visit, False)
         if under:
             visit.told('controles-libres', False, 'de lado: '+', '.join(under))
-    with visit.step('oye-boro'):
-        visit.back_to_map()
-        call_by_name(visit)
+    call_by_name(visit)
     visit.result['answered'] = 'answer' in visit.result
 
 
@@ -463,12 +541,14 @@ def update(visit, before, apk):
         if visit.guide != 'Boro':
             visit.told('recuerda', None, 'solo se mira con Boro')
             return
-        older = phone.until(lambda nodes: next((node for node in nodes if node.label in OLDER), None), 15)
-        if not older:
-            raise RuntimeError('The earlier conversation is missing')
-        phone.tap(older)
-        time.sleep(3)
-        talk = [node.label for node in phone.look() if 'Humilladero' in node.label]
+        for _ in range(3):  # it moves down while the notices above it come and go
+            older = phone.until(lambda nodes: next((node for node in nodes if node.label in OLDER), None), 15)
+            if not older:
+                raise RuntimeError('The earlier conversation is missing')
+            phone.tap(older)
+            talk = phone.until(lambda nodes: [node.label for node in nodes if 'Humilladero' in node.label], 6) or []
+            if talk:
+                break
         visit.picture('lo-de-antes')
         visit.told('recuerda', any(label.startswith('Soy Boro') for label in talk), '' if talk else 'no se ve')
 
@@ -480,12 +560,17 @@ def health(visit):
     phone = visit.phone
     log = phone.ask('logcat', '-d', '-b', 'main', '-b', 'system', '-b', 'crash', timeout=120).decode('utf-8', 'replace')
     (b.LOG / 'phone.log').write_text(log, encoding='utf-8')
+    for number, file in enumerate(phone.shell('ls /data/anr').split()):
+        (b.LOG / f'threads-{number}.txt').write_bytes(phone.ask('exec-out', 'cat', '/data/anr/'+file))
     if PACKAGE not in log:
         raise RuntimeError('The log of this phone cannot be read')
     target = target_crash_output(phone.ask('logcat', '-d', '-b', 'crash').decode('utf-8', 'replace'))
     freezes = len(re.findall(r'ANR in '+re.escape(PACKAGE), log))
     visit.told('sin-cierres', not target, ', '.join(crash_labels(target)) if target else '')
     visit.told('sin-bloqueos', not freezes, f'{freezes} veces' if freezes else '')
+    # Three permissions, asked again after the update. An app that does not take a no asks hundreds of times.
+    times = sum('REQUEST_PERMISSIONS' in line and 'START u0' in line for line in log.splitlines())
+    visit.told('respeta-un-no', times < 25, f'pidió permisos {times} veces')
     errors = flutter_errors(log)
     visit.told('sin-errores', not errors, ', '.join(f'{kind} ×{count}' for kind, count in sorted(errors.items())))
     renderer = re.search(r'Using the Impeller rendering backend \((\w+)\)', log)
@@ -541,7 +626,7 @@ def main():
     env['PATH'] = env['JAVA_HOME']+'/bin:'+env['PATH']
     env = create(device, env)
     sound = start_sound(env)
-    emulator, adb = turn_on(device, env, sound)
+    emulator, adb, sound = turn_on(device, env, sound)
     phone = Phone(adb, env, screen_reader(env, b.ROOT), device['accept'])
     visit = Visit(phone, name, device, plan, sound)
     try:
@@ -555,12 +640,7 @@ def main():
         visit.told('un-solo-nombre', not visit.result['notes'], '; '.join(sorted(set(visit.result['notes'])))[:400])
         (OUT / 'result.json').write_text(json.dumps(visit.result, ensure_ascii=False, indent=1), encoding='utf-8')
         phone.close()
-        with contextlib.suppress(Exception):
-            phone.ask('emu', 'kill', timeout=15)
-        with contextlib.suppress(Exception):
-            emulator.wait(timeout=20)
-        if emulator.poll() is None:
-            emulator.kill()
+        turn_off(emulator, adb, env)
         with contextlib.suppress(Exception):
             seal_log()
 

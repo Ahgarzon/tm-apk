@@ -224,7 +224,7 @@ class Checks(unittest.TestCase):
         screen = node('', (0, 0, 800, 1900))
         around = node('', (500, 900, 800, 1300))
         self.assertEqual(driver.covered([*MAP, screen, around], 'Boro', 800), [])
-        self.assertEqual(driver.covered([*MAP, screen, zoom], 'Boro', 800), ['Acercar'])
+        self.assertEqual(driver.covered([*MAP, screen, zoom], 'Boro', 800), ['Acercar 100 %'])
         self.assertEqual(driver.covered([*MAP, node('Rótulo', (700, 1100, 780, 1180), touch=False)], 'Boro', 800), [])
 
     def test_what_cannot_be_reached_sideways_is_found(self):
