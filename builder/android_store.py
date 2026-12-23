@@ -140,10 +140,12 @@ def store_visit(phone, name, device, questions, env):
 
         def reach(self, wanted, tries=14, low=.18, high=.82):
             """Moves the page until something is well inside the screen."""
+            before = None
             for _ in range(tries):
                 node = self.find(wanted, 0)
-                if node and low < node.y/self.height < high:
-                    return node
+                if node and (low < node.y/self.height < high or before == node.box and .1 < node.y/self.height < .95):
+                    return node  # at the end of a page it does not move any more
+                before = node and node.box
                 if node and node.y/self.height <= low:
                     self.drag(.5, .4, .5, .6)
                 else:
@@ -323,9 +325,10 @@ def menu(visit):
 
 def categories(visit):
     visit.back_to_map()
+    visit.quiet()
     for name in ('Iglesias', 'Museos'):
-        visit.press(name, wait=8)
-        visit.burst('categoria-'+name.lower(), 8, .5)
+        visit.press(name, wait=12)
+        visit.burst('categoria-'+name.lower(), 14, .3)
     visit.press('Todos')
 
 
@@ -373,15 +376,20 @@ def place(short):
         phone.tap(field)
         time.sleep(4)
         phone.ask('shell', 'input', 'text', words)
-        found = phone.until(lambda nodes: next((node for node in nodes if node.kind != 'EditText' and name in node.label
-                                                and 'Popay' in node.label), None), 30)
+        found, before, limit = None, None, time.monotonic()+90
+        while time.monotonic() < limit:  # the server answers later and moves the list
+            time.sleep(7)
+            before, found = found, phone.until(lambda nodes: next(
+                (node for node in nodes if node.kind != 'EditText' and name in node.label and 'Popay' in node.label), None), 20)
+            if found and before and found.box == before.box:
+                break
         visit.picture('buscar-'+short)
         if not found:
             raise RuntimeError('The search does not find it')
         phone.tap(found)
-        if not visit.find('IR AHORA', 30):
+        if not visit.find('IR AHORA', 30) or not visit.find(name, 10):
             raise RuntimeError('The page did not open')
-        time.sleep(8)
+        time.sleep(35)  # its photographs, before its story keeps the phone busy
         visit.burst(f'lugar-{short}', 2, 3)
         if play := visit.find('Reproducir', 4):
             phone.tap(play)
@@ -399,11 +407,11 @@ def place(short):
 
 def cities(visit):
     visit.back_to_map()
-    visit.press('Ciudades', wait=9)
-    visit.burst('ciudades-arriba', 2)
-    for number in range(1, 5):
-        visit.drag(.5, .8, .5, .42)
-        time.sleep(5)
+    visit.press('Ciudades', wait=25)
+    visit.burst('ciudades-arriba', 5, 3)  # its cover changes
+    for number in range(1, 7):
+        visit.drag(.5, .8, .5, .5)
+        time.sleep(15)
         visit.burst(f'ciudades-{number}', 2)
 
 
@@ -436,7 +444,11 @@ def passport(visit):
 def download(visit):
     visit.back_to_map()
     visit.press('Descargar', wait=9)
-    visit.burst('descargar', 3)
+    visit.burst('descargar', 2)
+    visit.press('AHORA NO', wait=5)
+    visit.burst('descargar-pagina', 2)
+    visit.press('DESCARGAR MAPAS OFFLINE DE OTRAS CIUDADES', wait=15)
+    visit.burst('descargar-ciudades', 3, 4)
 
 
 def transport(visit):
@@ -549,7 +561,10 @@ def steps_of(short):
             open_day(visit, short)
             visit.phone.tap(visit.reach(name, tries=20))
             time.sleep(9)
-            visit.burst('paso-'+name.lower().replace(' ', '-'), 2, 3)
+            short_name = 'paso-'+name.lower().replace(' ', '-').replace('í', 'i').replace('é', 'e')
+            visit.burst(short_name, 2, 3)
+            visit.press('Ampliar fotografía', wait=6)
+            visit.burst(short_name+'-ampliado', 2)
     return screen
 
 
@@ -563,19 +578,21 @@ def procession(short):
         visit.phone.tap(visit.reach('Mostrar este recorrido en el mapa principal'))
         time.sleep(9)
         visit.drawn(60)
-        visit.burst(f'semana-santa-mapa-{short}', 12, .5)
+        visit.burst(f'semana-santa-mapa-{short}', 14, .3)
         visit.quiet()
-        visit.burst(f'semana-santa-mapa-{short}-sin-audio', 10, .5)
+        visit.burst(f'semana-santa-mapa-{short}-sin-audio', 14, .3)
         visit.zoom()
-        visit.burst(f'semana-santa-mapa-{short}-lejos', 10, .5)
+        time.sleep(8)
+        visit.burst(f'semana-santa-mapa-{short}-lejos', 12, .3)
         visit.press('Quitar recorrido de referencia')
     return screen
 
 
 def holy_week_panel(visit):
     visit.back_to_map()
+    visit.quiet()
     visit.press('Semana Santa', wait=8, exact=True)
-    visit.burst('semana-santa-panel', 8, .5)
+    visit.burst('semana-santa-panel', 14, .3)
     visit.press('Todos')
 
 
@@ -594,8 +611,8 @@ PARTS = {
     'chat': {'saludo': hello, 'ruta': walk, 'ruta-en-el-mapa': walk_on_map, 'respuesta': answers(TOWER, 'boro-respuesta'),
              'ruta-con-nombres': named_walk, 'ruta-con-nombres-en-el-mapa': walk_on_map},
     'semana': {'recorrido-viernes': procession('viernes'), 'viernes': day('viernes'), 'pasos-viernes': steps_of('viernes'),
-               'junta': junta, 'panel': holy_week_panel, 'jueves': day('jueves'), 'recorrido-jueves': procession('jueves'),
-               'procesiones': live},
+               'junta': junta, 'panel': holy_week_panel, 'categorias': categories, 'procesiones': live,
+               'jueves': day('jueves'), 'recorrido-jueves': procession('jueves')},
 }
 
 
