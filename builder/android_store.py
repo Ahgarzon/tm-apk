@@ -25,6 +25,7 @@ DEVICES = {
 }
 MOST_QUESTIONS = {'telefono': 3, 'tableta': 2}  # in one run: he answers with one person's allowance
 WALK, TOWER = 'Márcame una ruta cerca de mí', 'Cuéntame de la Torre del Reloj'
+BRIDGE = '¿Qué es el Puente del Humilladero?'  # its photograph has no signature of another author
 NAMED = 'Márcame una ruta por la Torre del Reloj, Santo Domingo y el Puente del Humilladero'
 PLACES = {'torre': ('torre', 'Torre del Reloj'), 'humilladero': ('humilladero', 'Puente del Humilladero'),
           'ermita': ('ermita', 'Ermita de Jes')}
@@ -675,6 +676,7 @@ PARTS = {
     'lugares': {'torre': place('torre'), 'humilladero': place('humilladero'), 'ermita': place('ermita'), 'ciudades': cities,
                 'mi-plan': my_plan, 'popayan': popayan, 'descargar': download, 'pasaporte': passport, 'rutas': transport},
     'chat': {'saludo': hello, 'ruta': walk, 'ruta-en-el-mapa': walk_on_map, 'respuesta': answers(TOWER, 'boro-respuesta'),
+             'puente': answers(BRIDGE, 'boro-respuesta-puente'),
              'ruta-con-nombres': named_walk, 'ruta-con-nombres-en-el-mapa': walk_on_map},
     'semana': {'recorrido-viernes': procession('viernes'), 'viernes': day('viernes'), 'pasos-viernes': steps_of('viernes'),
                'junta': junta, 'panel': holy_week_panel, 'categorias': categories, 'procesiones': live,

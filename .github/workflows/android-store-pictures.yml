@@ -2,7 +2,7 @@ name: TourMaps pictures for Google Play
 # One phone and one tablet on free runners. It publishes nothing, and its pictures leave encrypted.
 on:
   push:
-    branches: ['claude/boro-publico-tienda-android']
+    branches: ['claude/boro-publico-tienda-puente']
     paths: [builder/requests/android-store.json]
 permissions:
   contents: read

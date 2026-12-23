@@ -1,9 +1,21 @@
 {
-  "note": "The greeting and the categories of the tablet with one WiFi sign in the status bar.",
+  "note": "The answer about the bridge, whose photograph may go in a store.",
   "apk_run": "51315661779",
-  "questions": false,
+  "questions": true,
   "visits": [
-    {"device": "tableta", "part": "chat", "steps": ["saludo"]},
-    {"device": "tableta", "part": "mapa", "steps": ["categorias"]}
+    {
+      "device": "telefono",
+      "part": "chat",
+      "steps": [
+        "puente"
+      ]
+    },
+    {
+      "device": "tableta",
+      "part": "chat",
+      "steps": [
+        "puente"
+      ]
+    }
   ]
 }
