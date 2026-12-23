@@ -1,7 +1,5 @@
 {
-  "published_candidate": "v1.0.63-tourmaps-pilot87",
-  "published_public": "v1.0.62-tourmaps-pilot86",
-  "guide": "Jarvis",
-  "question": false,
-  "devices": "android-7-pequeno android-8-2gb android-9-ingles android-11-pequeno-letra-grande"
+  "source_commit": "aa1ecb78a8e10e4ce5654ede799cb463445655c9",
+  "guide": "Boro",
+  "question": false
 }

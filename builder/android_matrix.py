@@ -174,7 +174,7 @@ COLUMNS = {'instala': 'Instala', 'abre': 'Abre', 'respeta-un-no': 'Respeta un no
            'abre-el-chat': 'Abre el chat', 'responde': 'Responde', 'habla': 'Habla', 'oye-boro': 'Oye «Boro»',
            'gira': 'Gira', 'sale-y-vuelve': 'Sale y vuelve', 'cierra-el-chat': 'Cierra', 'actualiza': 'Actualiza',
            'recuerda': 'Recuerda', 'un-solo-nombre': 'Un solo nombre', 'sin-cierres': 'Sin cierres',
-           'sin-bloqueos': 'Sin bloqueos'}
+           'sin-bloqueos': 'Sin bloqueos', 'sin-errores': 'Sin errores'}
 # What may be left without checking where the emulator has no sound, no question was wanted or no microphone was given.
 OPTIONAL = {'responde', 'habla', 'oye-boro', 'recuerda'}
 
@@ -204,9 +204,8 @@ def table_text(made, results):
                      + f" | {result.get('memory_map') or '–'} → {result.get('memory_chat') or '–'} MB |")
         told = [f"{COLUMNS[column]}: {checks[column]['detail']}" for column in COLUMNS
                 if checks.get(column, {}).get('detail')]
-        errors = ', '.join(f'{kind} ×{count}' for kind, count in sorted(result.get('flutter', {}).items()))
         notes.append(f"- **{name}** ({result.get('renderer', 'sin datos')}, mapa de Google {result.get('maps_key', '–')}). "
-                     + '. '.join(told) + (f'. Errores en el registro de Flutter: {errors}' if errors else '')
+                     + '. '.join(told)
                      + (f"\n  - «{made_one_line(result['answer'])}»" if result.get('answer') else ''))
     lines += ['', f'**{bad} teléfonos con algo por revisar.**' if bad else '**Todos los teléfonos pasaron.**', '', *notes, '',
               'Las capturas están en los archivos de esta ejecución durante 3 días.']

@@ -158,6 +158,9 @@ class Screens(unittest.TestCase):
         self.assertEqual(native_qa.writing_field(CHAT, 'Boro').hint, 'Pregúntale a Boro')
         self.assertEqual(native_qa.on_map([node('Barrio Boro'), node('Boro. x', package='com.other')], 'Boro'), ([], []))
 
+    def test_a_button_that_only_has_a_tip_has_a_name_on_every_android(self):
+        self.assertEqual([node(tip='Enviar').label, node('\nEnviar').label], ['Enviar']*2)
+
     def test_the_old_name_is_found_wherever_it_is(self):
         for old in (node('Habla con Jarvis'), node(tip='JARVIS'), node(kind='EditText', hint='Pregunta a Jarvis')):
             self.assertEqual(len(native_qa.other_name([*MAP, old], 'Boro')), 1)
@@ -241,6 +244,14 @@ class Checks(unittest.TestCase):
             self.assertTrue(driver.PROBLEM.search(text), text)
         self.assertIsNone(driver.PROBLEM.search('La Torre del Reloj se terminó en 1682 y es el símbolo de Popayán.'))
 
+    def test_what_the_app_says_that_broke_is_counted_without_its_words(self):
+        head = '12-22 10:00:00.000  99  99 '
+        log = '\n'.join([head+'E flutter : [ERROR:flutter/runtime/dart_vm_initializer.cc(40)] Unhandled Exception: '
+                         'StateError: private words', head+'I flutter : #0      State.build (package:x/main.dart:1)',
+                         head+'I flutter : #1      other', head+'I flutter : Another exception was thrown: private',
+                         head+'I flutter : 439 lugares cargados', head+'E OtherApp: Unhandled Exception: Boom'])
+        self.assertEqual(driver.flutter_errors(log), {'StateError': 1, 'pila': 1, 'otro': 1})
+
     def test_a_native_crash_of_an_old_android_counts(self):
         text = '12-22 10:00:00.000 9 9 F DEBUG   : pid: 9, tid: 9, name: 1.ui  >>> com.gopluss.tourmapsgo <<<'
         self.assertTrue(native_qa.target_crash_output(text))
@@ -252,7 +263,7 @@ class Table(unittest.TestCase):
         checks = {name: {'good': True, 'detail': ''} for name in matrix.COLUMNS}
         checks.update({name.replace('_', '-'): value for name, value in changed.items()})
         return {'name': 'android-16-normal', 'checks': {k: v for k, v in checks.items() if v}, 'memory_map': 300,
-                'memory_chat': 380, 'flutter': {}, 'answer': 'Hola | <b>'}
+                'memory_chat': 380, 'answer': 'Hola | <b>'}
 
     def told(self, result):
         return matrix.table_text({'guide': 'Boro', 'devices': ['android-16-normal']}, {result['name']: result} if result else {})

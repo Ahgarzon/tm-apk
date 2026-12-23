@@ -6,6 +6,8 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.HashSet;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -14,7 +16,7 @@ import org.json.JSONObject;
  * `uiautomator dump` waits for a still screen, and Boro and the map never stand still.
  */
 final class Look {
-    private static final int MOST = 1500;
+    private static final int MOST = 1500, DEEPEST = 60;
 
     public static void main(String[] args) throws Exception {
         // The door that `uiautomator dump` itself uses: only the shell of the phone may open it.
@@ -30,8 +32,9 @@ final class Look {
                 info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                         | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
                 phone.setServiceInfo(info); // also forgets what was read before
-                for (AccessibilityWindowInfo window : phone.getWindows()) read(window.getRoot(), window.getType(), rows);
-                if (rows.length() == 0) read(phone.getRootInActiveWindow(), 1, rows);
+                Set<AccessibilityNodeInfo> seen = new HashSet<>();
+                for (AccessibilityWindowInfo window : phone.getWindows()) read(window.getRoot(), window.getType(), rows, seen, 0);
+                if (rows.length() == 0) read(phone.getRootInActiveWindow(), 1, rows, seen, 0);
             } catch (RuntimeException changing) {
                 rows = new JSONArray();
             }
@@ -41,8 +44,10 @@ final class Look {
         System.exit(0);
     }
 
-    private static void read(AccessibilityNodeInfo node, int window, JSONArray rows) throws Exception {
-        if (node == null || rows.length() >= MOST) return;
+    /** Up to Android 9 the map says that it is inside itself, without end. */
+    private static void read(AccessibilityNodeInfo node, int window, JSONArray rows, Set<AccessibilityNodeInfo> seen,
+            int depth) throws Exception {
+        if (node == null || rows.length() >= MOST || depth > DEEPEST || !seen.add(node)) return;
         Rect box = new Rect();
         node.getBoundsInScreen(box);
         if (node.isVisibleToUser() && box.width() > 0 && box.height() > 0) {
@@ -61,7 +66,7 @@ final class Look {
             row.put("box", new JSONArray(new int[] {box.left, box.top, box.right, box.bottom}));
             rows.put(row);
         }
-        for (int i = 0; i < node.getChildCount(); i++) read(node.getChild(i), window, rows);
+        for (int i = 0; i < node.getChildCount(); i++) read(node.getChild(i), window, rows, seen, depth + 1);
     }
 
     private static String text(CharSequence value) {

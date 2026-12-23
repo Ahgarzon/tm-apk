@@ -50,7 +50,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   plan:
-    if: github.actor_id == '114458437'
+    # A new branch that only carries an old request does not ask for anything.
+    if: github.actor_id == '114458437' && !github.event.created
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

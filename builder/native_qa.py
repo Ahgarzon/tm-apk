@@ -162,6 +162,23 @@ def wait_until_booted(adb, env, emulator, timeout=240):
     raise RuntimeError('Native boot failed ['+category+']; no untested publication')
 
 
+def wait_until_calm(adb, env, limit=300, busy=5):
+    """A phone that was just created updates itself for minutes, and any app looks frozen meanwhile.
+    Seconds that it took, whether it got calm or not."""
+    begun, calm = time.monotonic(), 0
+    while time.monotonic() < begun+limit:
+        try:
+            said = subprocess.run([str(x) for x in [*adb, 'shell', 'cat', '/proc/loadavg']], env=env,
+                                  capture_output=True, text=True, timeout=20).stdout
+            calm = calm+1 if float(said.split()[0]) < busy else 0
+        except (subprocess.TimeoutExpired, ValueError, IndexError):
+            calm = 0
+        if calm == 3:
+            break
+        time.sleep(10)
+    return round(time.monotonic()-begun)
+
+
 # ---- The guide, as a visitor finds him ----
 
 class Node(namedtuple('Node', 'window kind package id text about hint tip enabled checked touch box')):
@@ -170,7 +187,8 @@ class Node(namedtuple('Node', 'window kind package id text about hint tip enable
 
     @property
     def label(self):
-        return self.about or self.text or self.tip or self.hint
+        # Before Android 9 Flutter adds the tip of a button under its name, even when it has no name.
+        return (self.about or self.text or self.tip or self.hint).strip()
 
     @property
     def x(self):
@@ -345,7 +363,7 @@ def reach_map(phone, guide, fresh=True, limit=240, calm=10):
                     phone.tap(never)
                     time.sleep(1)
             if word == 'privacy-box-out-of-sight':
-                phone.ask('shell', 'input', 'swipe', *map(str, (node.x, node.box[1]-40, node.x, node.box[1]-290, 400)))
+                phone.ask('shell', 'input', 'swipe', *map(str, (node.x, node.box[1]-150, node.x, node.box[1]-400, 400)))
             else:
                 phone.tap(node)
             quiet = now

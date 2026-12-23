@@ -17,7 +17,7 @@ from xml.etree import ElementTree
 import build as b
 from android_matrix import DEVICES, open_sealed, sealing_key
 from native_qa import (PACKAGE, Phone, asked, crash_labels, on_map, other_name, reach_map, screen_reader,
-                       target_crash_output, wait_until_booted, writing_field)
+                       target_crash_output, wait_until_booted, wait_until_calm, writing_field)
 
 ACTIVITY = PACKAGE + '/com.gopluss.tourmapsgo.MainActivity'
 OUT = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'android-matrix'  # the only folder that is uploaded
@@ -82,7 +82,7 @@ def turn_on(device, env, sound):
     emulator = subprocess.Popen(
         [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-no-window',
          '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-memory', str(device['memory']),
-         '-cores', '2', '-accel', 'on', *(['-audio', 'pa', '-allow-host-audio'] if sound else ['-no-audio'])],
+         '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on', *(['-audio', 'pa', '-allow-host-audio'] if sound else ['-no-audio'])],
         env=env, stdout=(b.LOG / 'emulator.log').open('ab'), stderr=subprocess.STDOUT)
     adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
     b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=240)
@@ -105,15 +105,16 @@ def dress(phone, device, emulator):
     time.sleep(3)
     phone.shell('start')
     wait_until_booted(phone.adb, phone.env, emulator, timeout=300)
-    time.sleep(15)
     for command in ('logcat -G 16M', 'svc power stayon true', 'settings put system screen_off_timeout 1800000',
                     'wm dismiss-keyguard', 'settings put global hide_error_dialogs 1',
                     'settings put secure location_mode 3', 'settings put secure location_providers_allowed +gps',
                     'cmd location set-location-enabled true', f"settings put system font_scale {device['letters']}",
                     'cmd uimode night '+('yes' if device['dark'] else 'no'), 'settings put system accelerometer_rotation 0',
-                    'settings put system user_rotation 0', 'logcat -c'):
+                    'settings put system user_rotation 0'):
         phone.shell(command)
     phone.stand_in_popayan()
+    print(f'Matrix: phone calm after {wait_until_calm(phone.adb, phone.env)} s.', flush=True)
+    phone.shell('logcat -c')
 
 
 # ---- What is looked at ----
@@ -485,20 +486,26 @@ def health(visit):
     freezes = len(re.findall(r'ANR in '+re.escape(PACKAGE), log))
     visit.told('sin-cierres', not target, ', '.join(crash_labels(target)) if target else '')
     visit.told('sin-bloqueos', not freezes, f'{freezes} veces' if freezes else '')
-    kinds = {}
-    for line in log.splitlines():
-        if ' flutter ' in line or ' flutter:' in line:
-            found = re.search(r'Unhandled Exception: (?:Instance of )?\W?(\w+)|(Another exception was thrown)|'
-                              r'(#0 )', line)
-            if found:
-                kind = found[1] or ('flutter-error' if found[2] else 'stack')
-                kinds[kind] = kinds.get(kind, 0)+1
-    visit.result['flutter'] = kinds
+    errors = flutter_errors(log)
+    visit.told('sin-errores', not errors, ', '.join(f'{kind} ×{count}' for kind, count in sorted(errors.items())))
     renderer = re.search(r'Using the Impeller rendering backend \((\w+)\)', log)
     visit.result['renderer'] = renderer[1] if renderer else 'Skia o sin decir'
     maps = [line.lower() for line in log.splitlines() if 'Google Android Maps SDK' in line or 'Google Maps Android API' in line]
     visit.result['maps_key'] = ('rejected' if any('authorization failure' in line for line in maps)
                                 else 'accepted' if maps else 'unknown')
+
+
+def flutter_errors(log):
+    """How many times the app itself says that something broke, by kind. Never its words."""
+    kinds = {}
+    for line in log.splitlines():
+        if not re.search(r'\sflutter\s*:', line):
+            continue
+        found = re.search(r'Unhandled Exception: (?:Instance of )?\W?(\w+)|(Another exception was thrown)|: (#0 )', line)
+        if found:
+            kind = found[1] or ('otro' if found[2] else 'pila')
+            kinds[kind] = kinds.get(kind, 0)+1
+    return kinds
 
 
 def seal_log():

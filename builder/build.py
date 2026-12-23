@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from diagnostics import failure_category
-from native_qa import (native_output, wait_until_booted, diagnose_crash, assert_no_target_crash,
+from native_qa import (native_output, wait_until_booted, wait_until_calm, diagnose_crash, assert_no_target_crash,
                        Phone, meet_guide, screen_reader)
 from team_requests import check_environment
 from channels import CHANNELS, next_number, version_name, identity, verified_pair
@@ -300,7 +300,7 @@ def native_smoke(apk, env, activity, channel='pilot'):
     try:
         run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=180)
         wait_until_booted(adb, env, process)
-        print('Native QA: isolated emulator fully booted.', flush=True)
+        print(f'Native QA: isolated emulator fully booted; calm after {wait_until_calm(adb, env)} s.', flush=True)
         previous = ROOT / ('previous-'+channel+'.apk')
         download(baseline['url'], previous, baseline['sha256'])
         run('install-previous-'+channel, [*adb, 'install', str(previous)], env=env, timeout=120)
