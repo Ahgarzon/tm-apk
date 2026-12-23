@@ -35,9 +35,12 @@ import ios_simulators as base
 
 BRANCH = 'claude/boro-publico-tienda-iphone'
 WALK = 'integration_test/store_walk_test.dart'
+RUNNER = 'build/ios/iphonesimulator/Runner.app'
 STATE = base.WORK / 'store.json'
 ANSWERS = base.WORK / 'answers'
-MODELS = {'iphone': 'iPhone 17 Pro Max', 'ipad': 'iPad Pro 13-inch (M5)'}  # 1320x2868 and 2064x2752
+# The first that the Mac has: 1320x2868 and 2064x2752, the sizes that the App Store asks for.
+MODELS = {'iphone': ('iPhone 17 Pro Max', 'iPhone 18 Pro Max', 'iPhone 16 Pro Max'),
+          'ipad': ('iPad Pro 13-inch (M5)', 'iPad Pro 13-inch (M4)')}
 SYSTEMS = {'macos-15': '26.2', 'macos-26': '26.5', 'xcode-27': '27.2', 'macos-26-intel': '26.5'}
 HERE = ('2.4419', '-76.6063')  # Parque Caldas, Popayán
 MOST_QUESTIONS = 5  # in one run, whatever the request says
@@ -71,6 +74,13 @@ def again():
     os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
+def same_walk():
+    """Whether the app that is compiled already has this walk: a change of this program alone needs no compiler."""
+    ours, theirs = ({x.name: x.read_bytes() for x in folder.glob('*.dart')}
+                    for folder in (base.BUILDER / 'ios_store_walk', base.APP / 'integration_test'))
+    return ours == theirs
+
+
 def put_walk():
     target = base.APP / 'integration_test'
     target.mkdir(exist_ok=True)
@@ -99,7 +109,7 @@ def leg(number):
     asked, mac, revision = request(), os.environ['MAC'], git('rev-parse', 'HEAD').stdout.strip()
     state = json.loads(STATE.read_text()) if STATE.exists() else {'phones': {}, 'questions': 0}
     if state.get('revision') != revision:
-        state.update(revision=revision, done=[], built=False)
+        state.update(revision=revision, done=[], built=state.get('built', False) and same_walk())
     todo = [x for x in asked['phones'].get(mac, []) if x not in state['done']]
     if asked.get('finish'):
         print('Nothing more is asked')
@@ -165,13 +175,16 @@ class Handset(base.Phone):
     def create(self, name, system):
         started = time.monotonic()
         while True:  # a Mac that has just started knows the system before it knows its models
-            runtime = next((x for x in json.loads(base.simctl('list', 'runtimes', '--json'))['runtimes']
-                            if x['isAvailable'] and x['version'].startswith(system) and 'iOS' in x['name']), {})
-            model = next((x['identifier'] for x in runtime.get('supportedDeviceTypes', []) if x['name'] == MODELS[name]), None)
+            listed = json.loads(base.simctl('list', 'runtimes', '--json'))['runtimes']
+            runtime = next((x for x in listed if x['isAvailable'] and x['version'].startswith(system) and 'iOS' in x['name']), {})
+            known = {x['name']: x['identifier'] for x in runtime.get('supportedDeviceTypes', [])}
+            model = next((x for x in MODELS[name] if x in known), None)
             if model:
-                return base.simctl('create', name, model, runtime['identifier']).strip()
-            if time.monotonic() - started > 180:
-                raise RuntimeError(f'iOS {system} has no {MODELS[name]}')
+                print(f'{model}, iOS {runtime["version"]}')
+                return base.simctl('create', name, known[model], runtime['identifier']).strip()
+            if time.monotonic() - started > 60:
+                (base.PRIVATE / 'runtimes.log').write_text(json.dumps(listed, indent=1))
+                raise RuntimeError(f'iOS {system} has no {MODELS[name][0]}')
             time.sleep(5)
 
     def speak_spanish(self):
@@ -210,7 +223,7 @@ def walk_on(name, mac, asked, state):
     phone, problem, report = None, None, None
     try:
         phone = Handset(name, SYSTEMS[mac], state)
-        phone.install(base.APP / 'build/ios/iphonesimulator/Runner.app')
+        phone.install(base.APP / RUNNER)
         left = max(0, min(asked.get('questions', {}).get(mac, 0), MOST_QUESTIONS - state['questions']))
         (phone.folder / 'asked.json').write_text(json.dumps({'screens': asked.get('screens', []), 'questions': left}))
         kept = phone.folder / 'answers'
