@@ -1,18 +1,16 @@
 """The microphone and the loudspeaker of the emulator, through its own gRPC door.
 
-The phone hears a quiet room all the time, and a recording when its path arrives by the standard input.
+Every line of the standard input is the path of a recording, which is said into the microphone. The answer, a line of
+the standard output, is how many seconds the phone took to hear it, or an error when nothing in it was listening.
 What the phone plays goes to the file of the first argument: 16000 samples per second, one channel, 16 bits.
 It runs apart from the driver, with the pinned packages of android_matrix_sound.txt and without any secret.
 """
-import array
-import queue
-import random
 import sys
 import threading
 import time
 import wave
 
-RATE, STEP = 16000, 1600  # a tenth of a second
+RATE, STEP = 16000, 3200  # bytes in a tenth of a second
 CALL = '/android.emulation.control.EmulatorController/'
 
 
@@ -59,27 +57,17 @@ def samples(packet):
     return b''
 
 
-# ---- The room ----
-
-def room(orders):
-    """A quiet room as a microphone hears it, second by second, and what somebody says in it."""
-    quiet = array.array('h', (random.randint(-9, 9) for _ in range(STEP))).tobytes()
-    due = time.monotonic()
-    while True:
-        try:
-            with wave.open(orders.get_nowait()) as file:
-                said = file.readframes(file.getnframes())
-        except queue.Empty:
-            said = quiet
-        for start in range(0, len(said), len(quiet)):
-            time.sleep(max(0, due-time.monotonic()))
-            due = max(due, time.monotonic()-.2)+STEP/RATE
-            yield field(1, FORMAT) + field(3, said[start:start+len(quiet)])
+def speech(recording):
+    """A recording in short pieces, with half a second of silence before it and a whole one after."""
+    with wave.open(recording) as file:
+        said = bytes(RATE) + file.readframes(file.getnframes()) + bytes(2*RATE)
+    for start in range(0, len(said), STEP):
+        yield field(1, FORMAT) + field(3, said[start:start+STEP])
 
 
 def main(speaker):
     import grpc
-    orders, channel = queue.Queue(), grpc.insecure_channel('127.0.0.1:8554')
+    channel = grpc.insecure_channel('127.0.0.1:8554')
     grpc.channel_ready_future(channel).result(timeout=60)
 
     def listen():
@@ -88,9 +76,13 @@ def main(speaker):
                 file.write(samples(packet))
                 file.flush()
     threading.Thread(target=listen, daemon=True).start()
-    threading.Thread(target=lambda: channel.stream_unary(CALL+'injectAudio')(room(orders)), daemon=True).start()
     for line in sys.stdin:
-        orders.put(line.strip())
+        begun = time.monotonic()
+        try:
+            channel.stream_unary(CALL+'injectAudio')(speech(line.strip()), timeout=20)
+            print(round(time.monotonic()-begun, 1), flush=True)
+        except grpc.RpcError as error:
+            print(error.code().name, flush=True)
 
 
 if __name__ == '__main__':

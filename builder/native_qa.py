@@ -204,6 +204,7 @@ REFUSE = ('permission_deny_button', 'permission_deny_and_dont_ask_again_button',
           'permission_no_upgrade_button', 'permission_no_upgrade_and_dont_ask_again_button')
 NEVER_AGAIN = ':id/do_not_ask_checkbox'  # up to Android 10 a visitor has to tick it, or he may be asked for ever
 FIRST_RUN = {'ACEPTAR Y CONTINUAR': 'privacy-accepted', 'ENTENDIDO': 'zone-notice-closed'}
+SEND = ('Enviar', 'Send', 'Envoyer')  # the button beside the writing field, only in the chat
 SYSTEM = {'android:id/aerr_wait': 'not-responding-dialog', 'android:id/aerr_close': 'crash-dialog'}
 
 
@@ -238,11 +239,12 @@ def on_map(nodes, guide):
             [node for node in ours if node.label.startswith(guide+' · ')])
 
 
-def writing_field(nodes, guide):
-    """Where the visitor writes to him. The map has a search field too, but it also has the bottom bar."""
-    if any(on_map(nodes, guide)):
+def writing_field(nodes):
+    """Where the visitor writes to the guide. Other screens have a field to search, but nothing to send."""
+    ours = [node for node in nodes if node.package == PACKAGE]
+    if not any(node.label.split('\n')[0] in SEND for node in ours):
         return None
-    return next((node for node in nodes if node.kind == 'EditText' and node.package == PACKAGE), None)
+    return next((node for node in ours if node.kind == 'EditText'), None)
 
 
 def other_name(nodes, guide):
@@ -389,7 +391,7 @@ def meet_guide(phone, guide):
         raise RuntimeError('The guide is not on the map')
     wrong = other_name(nodes, guide)
     phone.tap((portrait or bar)[0])
-    if not phone.until(lambda now: writing_field(now, guide), 45):
+    if not phone.until(writing_field, 45):
         raise RuntimeError('The chat of the guide did not open')
     time.sleep(3)
     nodes = phone.look()

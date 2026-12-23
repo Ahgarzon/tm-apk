@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -17,7 +18,7 @@ from xml.etree import ElementTree
 
 import build as b
 from android_matrix import DEVICES, open_sealed, sealing_key
-from native_qa import (PACKAGE, Phone, asked, crash_labels, on_map, other_name, reach_map, screen_reader,
+from native_qa import (PACKAGE, SEND, Phone, asked, crash_labels, on_map, other_name, reach_map, screen_reader,
                        target_crash_output, wait_until_booted, wait_until_calm, writing_field)
 
 ACTIVITY = PACKAGE + '/com.gopluss.tourmapsgo.MainActivity'
@@ -26,7 +27,7 @@ VOICES = sorted(Path(__file__).parent.glob('android_matrix_boro*.wav'))  # four 
 PREFERENCES = f'/data/data/{PACKAGE}/shared_prefs/FlutterSharedPreferences.xml'
 LIST = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!'  # how the app's storage marks a list
 HISTORY = 'flutter.tourmaps.guest.history.v1'
-SEND, SPEAKING = ('Enviar', 'Send', 'Envoyer'), re.compile('está hablando|is speaking|parle')
+SPEAKING = re.compile('está hablando|is speaking|parle')
 BACK = ('Volver', 'Back', 'Retour')
 OLDER = ('Ver lo que hablamos antes', 'See our earlier conversation', 'Voir notre conversation précédente')
 LISTENING = ('Escuchando', 'Listening', 'Écoute')
@@ -67,7 +68,7 @@ def turn_on(device, env):
     b.run('ephemeral-kvm-permission', ['sudo', '-n', 'chmod', 'a+rw', '/dev/kvm'])
     emulator = subprocess.Popen(
         [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-grpc', '8554',
-         '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect',
+         '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-wipe-data', '-gpu', 'swiftshader_indirect',
          '-memory', str(device['memory']), '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on'],
         env=env, stdout=(b.LOG / 'emulator.log').open('ab'), stderr=subprocess.STDOUT)
     adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
@@ -96,36 +97,23 @@ class Sound:
                                  '-r', Path(__file__).with_name('android_matrix_sound.txt')], env=env, timeout=120)
         self.process = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name('android_matrix_sound.py')), str(self.file)],
-            env={**env, 'PYTHONPATH': str(b.ROOT / 'sound')}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            env={**env, 'PYTHONPATH': str(b.ROOT / 'sound')}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=(b.LOG / 'sound.log').open('ab'))
 
     def say(self, recording):
-        self.process.stdin.write(f'{recording}\n'.encode())
-        self.process.stdin.flush()
+        """How many seconds the phone took to hear it, or why it did not."""
+        try:
+            self.process.stdin.write(f'{recording}\n'.encode())
+            self.process.stdin.flush()
+            return self.process.stdout.readline().decode().strip()
+        except OSError:
+            return ''
 
     def mark(self):
         return self.file.stat().st_size if self.file.exists() else 0
 
     def loud_since(self, mark):
         return loud(self.file.read_bytes()[mark:]) if self.file.exists() else 0
-
-
-def start_sound(phone):
-    """The sound, only if a recorder of the phone itself hears the visitor. Otherwise nothing that depends on it is told."""
-    try:
-        sound = Sound(phone.env)
-        with subprocess.Popen([*phone.adb, 'shell', 'tinycap /data/local/tmp/ear.wav -D 0 -d 0 -c 1 -r 16000 -b 16'],
-                              env=phone.env, stdout=(b.LOG / 'sound-ear.log').open('ab'), stderr=subprocess.STDOUT):
-            time.sleep(3)
-            sound.say(VOICES[-1])
-            time.sleep(6)
-            phone.shell('pkill -INT tinycap || kill -2 $(pidof tinycap)')
-        heard = loud(phone.ask('exec-out', 'cat', '/data/local/tmp/ear.wav')[44:])
-    except (RuntimeError, OSError) as error:
-        sound, heard = None, 0
-        (b.LOG / 'sound-problem.log').write_text(repr(error))
-    print(f'Matrix: the microphone of this phone heard {heard} s of a voice.', flush=True)
-    return sound
 
 
 def dress(phone, device, emulator):
@@ -167,10 +155,10 @@ def stand_still(phone):
 class Visit:
     """The checks of one phone. One that fails is told and the rest goes on."""
 
-    def __init__(self, phone, name, device, plan, sound):
-        self.phone, self.device, self.plan, self.sound = phone, device, plan, sound
+    def __init__(self, phone, name, device, plan, *asides):
+        self.phone, self.device, self.plan, self.sound = phone, device, plan, None
         self.guide, self.stops = plan['guide'], 0
-        self.result = {'name': name, 'device': device, 'checks': {}, 'notes': [], 'pictures': []}
+        self.result = {'name': name, 'device': device, 'checks': {}, 'notes': [], 'asides': [*asides], 'pictures': []}
 
     def told(self, check, good, detail=''):
         """good: True, False, or None when it could not be checked."""
@@ -217,7 +205,7 @@ class Visit:
         return round(int(found[1])/1024) if found else None
 
     def chat(self, nodes):
-        return writing_field(nodes, self.guide)
+        return writing_field(nodes)
 
     def map(self, nodes):
         return any(on_map(nodes, self.guide))
@@ -266,7 +254,9 @@ def outside(nodes, width, height):
 
 
 def install(visit, apk, label, update=False):
-    b.run(label, [*visit.phone.adb, 'install', *(['-r'] if update else []), str(apk)], env=visit.phone.env, timeout=420)
+    # Android 7 sometimes never answers when the file arrives while it is being installed.
+    b.run(label, [*visit.phone.adb, 'install', '--no-streaming', *(['-r'] if update else []), str(apk)],
+          env=visit.phone.env, timeout=420)
 
 
 def installed(visit):
@@ -366,12 +356,13 @@ def close_audio_guide(visit):
 def answers_to_his_name(visit, check):
     """«Boro», said out loud by up to four recorded people. No question goes to the public assistant."""
     # The app only promises it in Spanish, because that is the language of the ear that Android has.
-    missed = False if visit.device['language'].startswith('es') else None
+    missed, took = False if visit.device['language'].startswith('es') else None, []
     for number, voice in enumerate(VOICES, 1):
-        visit.sound.say(voice)
+        took.append(visit.sound.say(voice) or 'nada')
         if visit.phone.until(visit.chat, 12):
             visit.picture(check)
             return visit.told(check, True, f'a la {number}.ª vez')
+    print('Matrix: seconds that the phone took to hear each voice: '+', '.join(took), flush=True)
     return visit.told(check, missed, 'no respondió')
 
 
@@ -384,7 +375,7 @@ def call_by_name(visit):
     with visit.step('oye-boro'):
         visit.back_to_map()
         if not listens(visit, 20) and close_audio_guide(visit):
-            visit.result['ear'] = 'solo escuchó al cerrar la audioguía'
+            visit.result['asides'].append('solo escuchó al cerrar la audioguía')
         if not listens(visit, 60):
             raise RuntimeError('He never got to listen')
         answers_to_his_name(visit, 'oye-boro')
@@ -611,26 +602,19 @@ def get_apks(plan):
     return files
 
 
-def main():
-    name, plan = os.environ['DEVICE'], json.loads(os.environ['PLAN'])
-    device = DEVICES[name]
-    OUT.mkdir()
-    apks = get_apks(plan)
-    env = {key: value for key, value in os.environ.items() if not key.startswith('TOURMAPS_')
-           and key not in {'GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_PAT', 'PLAN'}}
-    env.update(JAVA_HOME=os.environ['JAVA_HOME_17_X64'], ANDROID_USER_HOME=str(b.ROOT / '.android'))
-    env['PATH'] = env['JAVA_HOME']+'/bin:'+env['PATH']
-    env = create(device, env)
+def whole_visit(name, device, plan, env, apks, *asides):
+    """Everything, on a phone that was never used."""
     emulator, adb = turn_on(device, env)
     phone = Phone(adb, env, screen_reader(env, b.ROOT), device['accept'])
-    visit = Visit(phone, name, device, plan, None)
+    visit = Visit(phone, name, device, plan, *asides)
     try:
         dress(phone, device, emulator)
-        visit.sound = start_sound(phone)
+        with contextlib.suppress(RuntimeError):
+            visit.sound = Sound(env)
         print('Matrix: phone ready.', flush=True)
         first_visit(visit, apks['candidate'])
         update(visit, apks['public'], apks['candidate'])
-        if name.startswith('android-15'):  # trial of the check that the public road makes
+        if name.startswith(('android-15', 'android-13')):  # trial of the check that the public road makes
             phone.shell('pm clear '+PACKAGE)
             visit.launch()
             b.guide_present(phone.adb, env, ACTIVITY, 'store')
@@ -643,6 +627,36 @@ def main():
         if visit.sound:
             visit.sound.process.kill()
         turn_off(emulator, adb, env)
+
+
+def android_froze():
+    """The watchdog of Android says that its own services stopped. No app does that: the GPS of the newest emulators does."""
+    texts = [file.read_text('utf-8', 'replace') for file in b.LOG.glob('threads-*.txt')]
+    return any(re.search('^Subject: Blocked in ', text, re.M) and 'Cmd line: system_server' in text for text in texts)
+
+
+def put_aside():
+    """What is left of a visit that Android spoiled goes to the private log."""
+    (b.LOG / 'antes').mkdir()
+    for file in [*OUT.glob('*.png'), *b.LOG.glob('*.txt'), b.LOG / 'phone.log']:
+        shutil.move(str(file), b.LOG / 'antes')
+
+
+def main():
+    name, plan = os.environ['DEVICE'], json.loads(os.environ['PLAN'])
+    device = DEVICES[name]
+    OUT.mkdir()
+    apks = get_apks(plan)
+    env = {key: value for key, value in os.environ.items() if not key.startswith('TOURMAPS_')
+           and key not in {'GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_PAT', 'PLAN'}}
+    env.update(JAVA_HOME=os.environ['JAVA_HOME_17_X64'], ANDROID_USER_HOME=str(b.ROOT / '.android'))
+    env['PATH'] = env['JAVA_HOME']+'/bin:'+env['PATH']
+    env = create(device, env)
+    whole_visit(name, device, plan, env, apks)
+    if android_froze():
+        print('Matrix: Android itself froze, not the app. Everything again on a new phone.', flush=True)
+        put_aside()
+        whole_visit(name, device, plan, env, apks, 'visita repetida: en la primera se bloqueó el propio Android del emulador')
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 {
-  "source_commit": "6f0552a2cfba93e6d800d5e865270c2f7c19a901",
+  "apk_run": "51260581220",
   "guide": "Boro",
-  "question": true
+  "question": false,
+  "devices": "android-7-pequeno,android-8-2gb,android-9-ingles,android-13-oscuro,android-15-letra-muy-grande,android-16-normal"
 }

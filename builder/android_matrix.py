@@ -208,7 +208,7 @@ def table_text(made, results):
         told = [f"{COLUMNS[column]}: {checks[column]['detail']}" for column in COLUMNS
                 if checks.get(column, {}).get('detail')]
         notes.append(f"- **{name}** ({result.get('renderer', 'sin datos')}, mapa de Google {result.get('maps_key', '–')}). "
-                     + '. '.join(told + [result['ear']] if result.get('ear') else told)
+                     + '. '.join(told + result.get('asides', []))
                      + (f"\n  - «{made_one_line(result['answer'])}»" if result.get('answer') else ''))
     lines += ['', f'**{bad} teléfonos con algo por revisar.**' if bad else '**Todos los teléfonos pasaron.**', '', *notes, '',
               'Las capturas están en los archivos de esta ejecución durante 3 días.']

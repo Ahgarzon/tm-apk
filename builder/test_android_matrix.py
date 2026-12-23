@@ -2,7 +2,6 @@ import array
 import json
 import os
 from pathlib import Path
-import queue
 import re
 import tempfile
 import unittest
@@ -157,8 +156,9 @@ class Screens(unittest.TestCase):
     def test_the_map_and_the_chat_are_told_apart(self):
         search = node(kind='EditText', hint='Buscar', box=(50, 100, 700, 180))
         self.assertEqual(native_qa.on_map(MAP, 'Boro'), ([PORTRAIT], [BAR]))
-        self.assertIsNone(native_qa.writing_field([search, *MAP], 'Boro'))
-        self.assertEqual(native_qa.writing_field(CHAT, 'Boro').hint, 'Pregúntale a Boro')
+        self.assertEqual(native_qa.writing_field(CHAT).hint, 'Pregúntale a Boro')
+        for other in ([search, *MAP], [node('Volver'), search], [node('Boro. Toca para hablar'), search, node('Enviar', package='com.other')]):
+            self.assertIsNone(native_qa.writing_field(other))  # the list of cities has a field to search too
         self.assertEqual(native_qa.on_map([node('Barrio Boro'), node('Boro. x', package='com.other')], 'Boro'), ([], []))
 
     def test_a_button_that_only_has_a_tip_has_a_name_on_every_android(self):
@@ -234,6 +234,23 @@ class Checks(unittest.TestCase):
         self.assertEqual(driver.outside(CHAT, 1800, 800), ['Pregúntale a Boro', 'Enviar'])
         self.assertEqual(driver.outside(CHAT, 800, 1800), [])
 
+    def test_a_freeze_of_android_itself_is_told_from_one_of_the_app(self):
+        app = 'Subject: Input dispatching timed out (com.gopluss.tourmapsgo)\nCmd line: com.gopluss.tourmapsgo\n'
+        android = 'Subject: Blocked in handler on foreground thread (android.fg) for 15s\n\nCmd line: system_server\n'
+        with tempfile.TemporaryDirectory() as folder, patch.object(driver.b, 'LOG', Path(folder)), \
+                patch.object(driver, 'OUT', Path(folder) / 'out'):
+            driver.OUT.mkdir()
+            (Path(folder) / 'phone.log').write_text('log')
+            (Path(folder) / 'threads-0.txt').write_text(app)
+            self.assertFalse(driver.android_froze())
+            (Path(folder) / 'threads-1.txt').write_text(android)
+            (driver.OUT / '01-mapa.png').write_bytes(b'x')
+            self.assertTrue(driver.android_froze())
+            driver.put_aside()
+            self.assertFalse(driver.android_froze())
+            self.assertEqual(sorted(file.name for file in (Path(folder) / 'antes').iterdir()),
+                             ['01-mapa.png', 'phone.log', 'threads-0.txt', 'threads-1.txt'])
+
     def test_sound_is_told_from_silence(self):
         self.assertEqual(driver.loud(array.array('h', [0]*16000+[3000, -3000]*8000).tobytes()+b'\0'), 1.0)
         self.assertEqual(driver.loud(b''), 0)
@@ -244,17 +261,15 @@ class Checks(unittest.TestCase):
         self.assertEqual(sound.samples(packet), b'ab'*200)
         self.assertEqual(sound.samples(sound.field(1, sound.FORMAT)), b'')
 
-    def test_the_phone_hears_a_quiet_room_and_then_a_whole_recording(self):
-        orders, said = queue.Queue(), []
-        room = sound.room(orders)
-        self.assertLess(max(map(abs, array.array('h', sound.samples(next(room))))), 10)
-        orders.put(str(driver.VOICES[0]))
-        with wave.open(orders.queue[0]) as file:
-            self.assertEqual((file.getframerate(), file.getnchannels(), file.getsampwidth()), (sound.RATE, 1, 2))
-            whole = file.readframes(file.getnframes())
-        while len(b''.join(said)) < len(whole):
-            said.append(sound.samples(next(room)))
-        self.assertEqual(b''.join(said), whole)
+    def test_a_recording_is_said_whole_between_two_silences(self):
+        self.assertEqual(len(driver.VOICES), 4)
+        for voice in driver.VOICES:
+            with wave.open(str(voice)) as file:
+                self.assertEqual((file.getframerate(), file.getnchannels(), file.getsampwidth()), (sound.RATE, 1, 2))
+                whole = file.readframes(file.getnframes())
+            self.assertGreater(driver.loud(whole), .2)
+            said = b''.join(map(sound.samples, sound.speech(str(voice))))
+            self.assertEqual(said, bytes(sound.RATE)+whole+bytes(2*sound.RATE))
 
     def test_the_apologies_of_the_app_are_not_answers(self):
         for text in ('Boro no está disponible en este momento. Inténtalo en unos minutos',
