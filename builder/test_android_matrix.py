@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 import wave
@@ -288,6 +289,26 @@ class Checks(unittest.TestCase):
             said = b''.join(map(sound.samples, sound.speech(str(voice))))
             self.assertEqual(said, bytes(sound.RATE)+whole+bytes(2*sound.RATE))
 
+    def test_an_answer_is_in_the_chat_or_beside_the_walk_that_he_draws(self):
+        send, question = node('Enviar'), 'Como llego al Puente del Humilladero'
+        said = node('El Puente del Humilladero queda a 4 minutos a pie')
+        busy = node('Enviar', enabled=False)
+        self.assertEqual(driver.answer([send, node(question), said], {send.label}, question), said.label)
+        self.assertEqual(driver.answer([node('Tu ruta en TourMaps'), said], {send.label}, question), said.label)
+        for early in ([busy, said], [send, node(question)], [said], [send, node(said.label, package='com.other')]):
+            self.assertIsNone(driver.answer(early, {send.label}, question))
+        self.assertIsNone(driver.answer([send, said], {said.label}, question))
+
+    def test_the_voice_of_the_phone_is_not_his_own(self):
+        visit = types.SimpleNamespace(sound=True)
+        for log in ('I GoogleTTSServiceImpl: TTS dispatch: es-us', 'I TTS     : Synthesis request for locale spa-USA',
+                    'I NetworkSynthesizer: Changing network TTS locale'):
+            self.assertEqual(driver.whose_voice(visit, 4.5, log), (True, '4.5 s, con la voz del teléfono'))
+        self.assertEqual(driver.whose_voice(visit, 4.5, 'D NuPlayerDriver: created'), (True, '4.5 s, con su propia voz'))
+        self.assertFalse(driver.whose_voice(visit, .4, '')[0])
+        self.assertIsNone(driver.whose_voice(visit, .4, 'pcm_writei failed '*9)[0])
+        self.assertIsNone(driver.whose_voice(types.SimpleNamespace(sound=None), 0, '')[0])
+
     def test_the_apologies_of_the_app_are_not_answers(self):
         for text in ('Boro no está disponible en este momento. Inténtalo en unos minutos',
                      'The connection to Boro dropped. Check your internet and ask me again.',
@@ -314,7 +335,7 @@ class Table(unittest.TestCase):
         checks = {name: {'good': True, 'detail': ''} for name in matrix.COLUMNS}
         checks.update({name.replace('_', '-'): value for name, value in changed.items()})
         return {'name': 'android-16-normal', 'checks': {k: v for k, v in checks.items() if v}, 'memory_map': 300,
-                'memory_chat': 380, 'answer': 'Hola | <b>'}
+                'memory_public': 120, 'memory_chat': 380, 'answer': 'Hola | <b>'}
 
     def told(self, result):
         return matrix.table_text({'guide': 'Boro', 'devices': ['android-16-normal']}, {result['name']: result} if result else {})
@@ -322,7 +343,7 @@ class Table(unittest.TestCase):
     def test_only_a_complete_phone_passes(self):
         text, bad = self.told(self.result())
         self.assertEqual(bad, 0)
-        self.assertIn('300 → 380 MB', text)
+        self.assertIn('120 · 300 → 380 MB', text)
         self.assertIn('«Hola b »', text.replace('  ', ' '))
         self.assertEqual(self.told(self.result(oye_boro={'good': None, 'detail': 'sin micrófono'}))[1], 0)
         for broken in (self.result(gira={'good': False, 'detail': 'x'}), self.result(gira={'good': None, 'detail': ''}),

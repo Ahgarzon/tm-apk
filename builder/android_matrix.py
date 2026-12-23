@@ -194,7 +194,7 @@ def table_text(made, results):
     def cell(check):
         return {True: 'sí', False: '**NO**', None: '–'}[check['good']] if check else '**falta**'
     lines = [f"### TourMaps en {len(made['devices'])} Android, con {made['guide']}", '',
-             '| Teléfono | Pantalla | Permisos | '+' | '.join(COLUMNS.values())+' | Memoria mapa → chat |',
+             '| Teléfono | Pantalla | Permisos | '+' | '.join(COLUMNS.values())+' | Memoria: la pública · mapa → chat |',
              '|---'*(len(COLUMNS)+4)+'|']
     notes, bad = [], 0
     for name in made['devices']:
@@ -205,7 +205,7 @@ def table_text(made, results):
             ', oscuro' if device['dark'] else '')+(', 2 GB' if device['memory'] == 2048 else '')
         lines.append(f"| {name} | {looks} | {'acepta' if device['accept'] else 'rechaza'} | "
                      + ' | '.join(cell(checks.get(column)) for column in COLUMNS)
-                     + f" | {result.get('memory_map') or '–'} → {result.get('memory_chat') or '–'} MB |")
+                     + ' | {} · {} → {} MB |'.format(*(result.get('memory_'+when) or '–' for when in ('public', 'map', 'chat'))))
         told = [f"{COLUMNS[column]}: {checks[column]['detail']}" for column in COLUMNS
                 if checks.get(column, {}).get('detail')]
         notes.append(f"- **{name}** ({result.get('renderer', 'sin datos')}, mapa de Google {result.get('maps_key', '–')}). "

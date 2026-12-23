@@ -30,6 +30,8 @@ HISTORY = 'flutter.tourmaps.guest.history.v1'
 SPEAKING = re.compile('está hablando|is speaking|parle')
 BACK = ('Volver', 'Back', 'Retour')
 OLDER = ('Ver lo que hablamos antes', 'See our earlier conversation', 'Voir notre conversation précédente')
+ROUTE = ('Tu ruta en TourMaps', 'Your TourMaps route', 'Ton parcours TourMaps')  # the walk that he draws
+PHONE_VOICE = re.compile('TTS dispatch|Synthesis request|NetworkSynthesizer')  # how Google's voices tell that they speak
 LISTENING = ('Escuchando', 'Listening', 'Écoute')
 PROBLEM = re.compile(  # the texts of the app for a question without an answer
     'no está disponible|Se perdió la conexión|tardó más de lo normal|Hay muchas consultas|límite de consultas|cupo '
@@ -292,6 +294,23 @@ def write(visit, question):
     raise RuntimeError('What is typed does not arrive')
 
 
+def answer(nodes, before, question):
+    """What he says in the chat, or beside the walk that he draws. Nothing while he still thinks."""
+    ready = any(node.label in ROUTE or node.enabled and node.label.split('\n')[0] in SEND for node in nodes)
+    said = [node.label for node in nodes if node.package == PACKAGE and node.label not in before
+            and question not in node.label and len(node.label) >= 25]
+    return max(said, key=len) if ready and said else None
+
+
+def whose_voice(visit, heard, log):
+    """Good, and in words, what sounded after the question."""
+    if not visit.sound:
+        return None, 'sin medir el sonido'
+    if heard <= 1 and log.count('pcm_writei failed') > 5:
+        return None, 'el altavoz de este emulador falla'
+    return heard > 1, f"{heard} s, con {'la voz del teléfono' if PHONE_VOICE.search(log) else 'su propia voz'}"
+
+
 def ask_guide(visit):
     """One real question, typed and sent, and what he says."""
     phone, question = visit.phone, visit.device['question']
@@ -310,33 +329,35 @@ def ask_guide(visit):
     if not visit.plan['question']:
         visit.told('responde', None, 'sin pregunta en esta prueba')
         return
-    mark = visit.sound.mark() if visit.sound else 0
+    mark, clock = visit.sound.mark() if visit.sound else 0, phone.shell("date '+%m-%d %H:%M:%S.000'")
     phone.tap(button)
     begun = time.monotonic()
-
-    def answer(nodes):
-        ready = next((node for node in nodes if node.label.split('\n')[0] in SEND), None)
-        said = [node.label for node in nodes if node.package == PACKAGE and node.label not in before
-                and question not in node.label and len(node.label) >= 25]
-        return max(said, key=len) if ready and ready.enabled and said else None
     time.sleep(2)
-    said = phone.until(answer, 150)
+    said = phone.until(lambda nodes: answer(nodes, before, question), 150)
     seconds = round(time.monotonic()-begun)
     visit.picture('respuesta')
     if not said:
         raise RuntimeError('No answer in 150 seconds')
     visit.result['answer'], visit.result['seconds'] = said[:300], seconds
-    speaking = phone.until(lambda nodes: any(SPEAKING.search(node.label) for node in nodes), 20)
-    if speaking:
-        visit.picture('hablando')
-        time.sleep(8)
     problem = PROBLEM.search(said)
     visit.told('responde', not problem, f'{seconds} s' if not problem else 'aviso: '+said[:120])
+    drawn = any(node.label in ROUTE for node in phone.look())  # he reads the walk out loud on its own map
+    if drawn:
+        time.sleep(8)
+    elif phone.until(lambda nodes: any(SPEAKING.search(node.label) for node in nodes), 20):
+        visit.picture('hablando')
+        time.sleep(8)
     heard = visit.sound.loud_since(mark) if visit.sound else 0
     if heard:  # his voice, for whoever has the key of the private log: 16 kHz, one channel, 16 bits
         (b.LOG / 'voz.raw').write_bytes(visit.sound.file.read_bytes()[mark:])
-    visit.told('habla', bool(speaking) and (heard > 1 or not visit.sound) or (None if problem else False),
-               f'{heard} s de sonido' if visit.sound else 'sin medir el sonido')
+    good, words = whose_voice(visit, heard, phone.shell(f"logcat -d -b main -T '{clock}'", timeout=120))
+    visit.told('habla', good if good or not problem else None, words)
+    if drawn:
+        visit.result['asides'].append('respondió con la caminata dibujada en el mapa')
+        phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+        if not phone.until(visit.chat, 15):
+            raise RuntimeError('The walk did not lead back to the chat')
+        visit.picture('chat-tras-la-caminata')
 
 
 def listens(visit):
@@ -429,7 +450,7 @@ def first_visit(visit, apk):
         nodes = phone.until(lambda nodes: visit.map(nodes) and nodes, 20) or []
         visit.picture('mapa')
         portrait, bar = on_map(nodes, visit.guide)
-        small = height < 600  # there he gives his place on the map to the other buttons
+        small = device['height'] < 600  # there he gives his place on the map to the other buttons
         if not (portrait if visit.guide == 'Boro' and not small else bar):
             raise RuntimeError('The guide is not on the map')
         visit.told('en-el-mapa', True, '' if portrait or visit.guide != 'Boro' else 'solo en la barra: en este mapa no cabe')
@@ -536,6 +557,8 @@ def update(visit, before, apk):
         install(visit, before, 'install-public')
         visit.launch()
         reach_map(phone, visit.plan.get('guide_before', 'Jarvis'))
+        time.sleep(5)
+        visit.result['memory_public'] = visit.memory()
         phone.ask('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         time.sleep(3)
         phone.shell(f'am force-stop {PACKAGE}')
