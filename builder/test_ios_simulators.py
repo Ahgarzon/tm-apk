@@ -166,7 +166,7 @@ class Hearing(unittest.TestCase):
 class Listener(unittest.TestCase):
     """What the phone wrote down while the guide of a place sounded, from second 1000 on."""
     def judged(self, closes=('place', 'leave'), options=0x29, silent=(), deaf=()):
-        app, now, sound = [{'what': 'session', 'open': True, 'options': options, 'at': 1000}], 1000, []
+        app, now, sound = [{'what': 'session', 'open': True, 'options': options, 'at': 1000}], 1000, ['before' not in silent]
         for event in ('turn', 'error', 'covered', 'place', 'leave'):
             app.append({'what': 'leave' if event == 'leave' else 'during', 'at': now, 'guide': now - 1000,
                         **({} if event == 'leave' else {'event': event})})
@@ -185,7 +185,7 @@ class Listener(unittest.TestCase):
             simulators.hum(folder / 'guide.wav', 2)
             with wave.open(str(folder / 'guide.wav')) as file:
                 note = file.readframes(file.getnframes())
-            (folder / 'sound.txt').write_text('1000.0\n')
+            (folder / 'sound.txt').write_text('998.0\n')
             (folder / 'sound.pcm').write_bytes(b''.join(note if x else bytes(len(note)) for x in sound))
             lines, code = simulators.waited(folder)
             (folder / 'sound.txt').unlink()
@@ -196,6 +196,11 @@ class Listener(unittest.TestCase):
         lines, code = self.judged()
         self.assertEqual((code, lines[-1], sum(x.startswith('ok ') for x in lines)), (0, 'ALL WELL', 7), lines)
         self.assertEqual(sum('closed 0 times under the guide, which was silent 0.00 s' in x for x in lines), 3, lines)
+
+    def test_a_mac_that_was_not_recording_says_nothing_about_the_guide(self):
+        lines, code = self.judged(silent=('before', 'turn', 'error'))
+        self.assertEqual((code, sum('was not recorded' in x for x in lines)), (0, 2), lines)
+        self.assertEqual(self.judged(silent=('before', 'turn'), closes=('turn', 'place', 'leave'))[1], 1)
 
     def test_not_well_when_somebody_does(self):
         for wrong, name in (({'closes': ('turn', 'place', 'leave')}, 'turn'), ({'closes': ('error', 'place', 'leave')}, 'error'),

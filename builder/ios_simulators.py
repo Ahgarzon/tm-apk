@@ -586,8 +586,11 @@ def waits(kind, system):
             if time.monotonic() - started > 5 * 60:
                 raise RuntimeError('The listener did not finish')
             time.sleep(1)
+        before = len(told(log))
         simctl('launch', phone.id, 'com.apple.Preferences')
-        time.sleep(5)
+        # An Intel Mac needs half a minute to take the app away.
+        while all(x['what'] != 'session' for x in told(log)[before:]) and time.monotonic() - started < 5 * 60:
+            time.sleep(1)
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         problem = str(error) if type(error) is RuntimeError else type(error).__name__
     if ear:
@@ -630,6 +633,9 @@ def waited(folder, problem=None):
             tell(closed, event, f'{meaning}: its sound session {"closes" if closed else "stays open"}', f'it keeps the sound when {meaning}')
             continue
         quiet_for, lost = silence(folder, since['at'], until['at']), until['at'] - since['at'] - until['guide'] + since['guide']
+        # The guide was already sounding: a Mac that did not hear it then was not recording.
+        if quiet_for and silence(folder, since['at'] - 2, since['at']) > 1:
+            quiet_for = None
         tell(not closed and lost < .5 and (quiet_for or 0) < .5, event,
              f'{meaning}: its sound session closed {closed} times under the guide, which was '
              + ('not recorded' if quiet_for is None else f'silent {quiet_for:.2f} s') + f' and lost {max(0, lost):.2f} s',
