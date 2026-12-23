@@ -1,0 +1,15 @@
+{
+  "source_commit": "0978899b90cfe98114bbd92645e9fc0b02264c44",
+  "macs": [
+    "macos-15",
+    "macos-26",
+    "xcode-27"
+  ],
+  "phones": [
+    "small",
+    "tablet",
+    "large",
+    "oldest"
+  ],
+  "store_checks": true
+}

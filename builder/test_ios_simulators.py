@@ -1,0 +1,165 @@
+import array
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+import ios_simulators as simulators
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = (ROOT / '.github/workflows/ios-simulators.yml').read_text(encoding='utf-8')
+STEP = {'name': 'map', 'ok': True, 'problem': None, 'seconds': 9.5, 'memory': 310, 'frames': 400, 'build90': 6, 'raster90': 5,
+        'worst': 80, 'late': 1, 'frozen': 0}
+REPORT = {'finished': True, 'steps': [STEP], 'pictures': [{'name': 'map', 'taken': True}], 'errors': []}
+
+
+class Workflow(unittest.TestCase):
+    def test_only_the_owner_starts_it_and_it_only_reads(self):
+        self.assertIn("if: github.actor_id == '114458437' && github.triggering_actor == github.actor", WORKFLOW)
+        self.assertIn('permissions:\n  contents: read\n', WORKFLOW)
+        self.assertNotIn('pull_request', WORKFLOW)
+        self.assertIn('walk:\n    needs: check\n', WORKFLOW)
+
+    def test_one_secret_that_no_script_writes_in_the_workflow(self):
+        self.assertEqual(set(re.findall(r'secrets\.(\w+)', WORKFLOW)), {'TOURMAPS_SOURCE_SSH_KEY'})
+        for block in re.findall(r'run: \|\n((?:          .*\n|\n)+)', WORKFLOW) + re.findall(r'run: ([^|\n].*)', WORKFLOW):
+            self.assertNotIn('${{', block)
+
+    def test_actions_are_pinned_and_macs_are_the_free_ones(self):
+        for action in re.findall(r'uses: (\S+)', WORKFLOW):
+            self.assertRegex(action, r'^actions/[a-z-]+@[0-9a-f]{40}$')
+        # GitHub charges for the names that end in -large and -xlarge.
+        self.assertLessEqual(set(simulators.MACS), {'macos-15', 'macos-26', 'xcode-27', 'macos-26-intel'})
+
+
+class Asked(unittest.TestCase):
+    def check(self, request):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'requests').mkdir()
+            (Path(folder) / 'requests/ios-simulators.json').write_text(json.dumps(request))
+            said = Path(folder) / 'output'
+            with mock.patch.object(simulators, 'BUILDER', Path(folder)), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'push', 'GITHUB_OUTPUT': str(said)}):
+                simulators.check()
+            return dict(line.split('=', 1) for line in said.read_text().splitlines())
+
+    def test_every_phone_of_a_mac_unless_some_are_named(self):
+        said = self.check({'source_commit': 'a' * 40})
+        self.assertEqual([x['mac'] for x in json.loads(said['macs'])], ['macos-26', 'xcode-27'])
+        self.assertEqual(json.loads(said['macs'])[0]['phones'].split(), list(simulators.MACS['macos-26'][1]))
+        said = self.check({'source_commit': 'a' * 40, 'macs': ['macos-15', 'xcode-27'], 'phones': ['small']})
+        self.assertEqual(json.loads(said['macs']), [
+            {'result': 'macos-15', 'mac': 'macos-15', 'xcode': '26.3', 'phones': 'small'}])
+        said = self.check({'source_commit': 'a' * 40, 'macs': [], 'store_checks': True})
+        self.assertEqual(json.loads(said['macs']), [
+            {'result': 'store', 'mac': 'macos-26', 'xcode': '26.6', 'phones': 'store-checks'}])
+
+    def test_nothing_but_a_full_commit_and_known_names(self):
+        good = {'source_commit': 'a' * 40}
+        for request in ({'source_commit': 'main'}, {'source_commit': 'a' * 39}, {'source_commit': None},
+                        {**good, 'macs': ['macos-26-xlarge']}, {**good, 'phones': ['$(id)']},
+                        {**good, 'macs': ['xcode-27'], 'phones': ['small']}, {**good, 'macs': []}):
+            with self.assertRaises(RuntimeError):
+                self.check(request)
+
+
+class Pretended(simulators.Phone):
+    """A phone without a simulator."""
+    def __init__(self, folder, lives=True):
+        self.folder, self.lives, self.did = folder, lives, []
+
+    def launch(self):
+        return 1
+
+    def open(self):
+        return self.lives
+
+    def do(self, what, name):
+        self.did.append((what, name))
+        if what == 'broken':
+            raise RuntimeError('simctl io failed')
+        return True
+
+
+class Outside(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+
+    def ask(self, number, what, name=''):
+        (self.folder / f'{number:03}.part').write_text(json.dumps({'do': what, 'name': name}))
+        (self.folder / f'{number:03}.part').rename(self.folder / f'{number:03}.ask')
+
+    def test_does_what_the_walk_asks_in_order_until_it_finishes(self):
+        phone = Pretended(self.folder)
+        self.ask(1, 'picture', 'map')
+        self.ask(2, 'broken')
+
+        def later():
+            time.sleep(.2)
+            self.ask(3, 'finish')
+
+        waiting = threading.Thread(target=later)
+        waiting.start()
+        self.assertIsNone(phone.walk(limit=20))
+        waiting.join()
+        self.assertEqual(phone.did, [('picture', 'map'), ('broken', ''), ('finish', '')])
+        self.assertEqual([(self.folder / f'{n:03}.done').read_text() for n in (1, 2, 3)], ['yes', 'no', 'yes'])
+
+    def test_says_when_the_app_closes_or_never_ends(self):
+        self.assertEqual(Pretended(self.folder, lives=False).walk(limit=5), 'THE APP CLOSED BY ITSELF')
+        self.assertEqual(Pretended(self.folder).walk(limit=.1), 'OUT OF TIME')
+
+    def test_a_name_never_leaves_the_folder(self):
+        phone = simulators.Phone.__new__(simulators.Phone)
+        with mock.patch.object(simulators, 'simctl') as simctl:
+            self.assertFalse(phone.do('picture', '../../other'))
+        simctl.assert_not_called()
+
+
+class Result(unittest.TestCase):
+    def test_well_only_when_everything_was(self):
+        self.assertEqual(simulators.summary(REPORT)[1], 0)
+        for wrong in ({**REPORT, 'finished': False}, {**REPORT, 'steps': [{**STEP, 'ok': False, 'problem': 'x'}]},
+                      {**REPORT, 'errors': [{'error': 'x', 'times': 2, 'step': 'map', 'stack': ''}]}, None):
+            self.assertEqual(simulators.summary(wrong)[1], 1)
+        self.assertEqual(simulators.summary(REPORT, 'OUT OF TIME')[1], 1)
+        self.assertEqual([simulators.summary({**REPORT, 'collisions': n})[1] for n in (0, 2)], [0, 1])
+
+    def test_finds_the_report_of_the_app_that_closed_and_not_another(self):
+        with tempfile.TemporaryDirectory() as name, mock.patch.object(Path, 'home', return_value=Path(name)):
+            folder = Path(name) / 'Library/Logs/DiagnosticReports/Retired'
+            folder.mkdir(parents=True)
+            (folder / 'Runner-1.ips').write_text('{"name":"Runner"}\n{ "pid" : 77123 }')
+            self.assertFalse(simulators.crash_report(77, Path(name), limit=.1))
+            self.assertTrue(simulators.crash_report(77123, Path(name), limit=5))
+            self.assertIn('77123', (Path(name) / 'crash.ips').read_text())
+
+    def test_a_mouth_that_moves_in_silence_is_not_well(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            self.assertIsNone(simulators.heard(folder, 1001, 1002))
+            (folder / 'sound.txt').write_text('1000.0\n')
+            (folder / 'sound.pcm').write_bytes(array.array('h', [0] * 16000 + [9000, -9000] * 8000 + [0] * 16000).tobytes())
+            loud, half, quiet = (simulators.heard(folder, *x) for x in ((1001, 1002), (1000.5, 1001.5), (1002, 1003)))
+        self.assertEqual((loud, half, quiet), (1, .5, 0))
+        for share, code in ((loud, 0), (quiet, 1), (None, 0)):
+            self.assertEqual(simulators.summary({**REPORT, 'steps': [{**STEP, 'heard': share}]})[1], code)
+
+    def test_the_public_log_has_no_words_of_the_app(self):
+        report = {**REPORT, 'steps': [{**STEP, 'ok': False, 'problem': 'private words'}],
+                  'errors': [{'error': 'private words', 'times': 1, 'step': 'map', 'stack': 'private words'}]}
+        self.assertNotIn('private words', '\n'.join(simulators.summary(report)[0]))
+        self.assertIn('private words', '\n'.join(simulators.summary(report, private=True)[0]))
+
+
+if __name__ == '__main__':
+    unittest.main()

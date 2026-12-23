@@ -45,6 +45,7 @@ def existing(source, releases):
             if (data.get('source_commit')==source and data.get('format')=='aab'
                     and data.get('signing',{}).get('certificate_sha256')==CHANNELS['original']['cert']
                     and data.get('qa',{}).get('native_runtime_smoke') is True
+                    and data['qa'].get('guide','Jarvis')==b.guide()
                     and any(x['name']==data.get('artifact',{}).get('filename')
                             and x['size']==data['artifact']['bytes'] for x in release['assets'])):
                 return release['tag_name']
@@ -116,9 +117,7 @@ def main():
         b.lease('check')
         print('Source checks passed; building an original-signed store bundle only.',flush=True)
         b.run('store-bundle-build',[b.ROOT/'flutter/bin/flutter','build','appbundle','--release','--no-pub',
-            '--build-name='+version,'--build-number='+str(number),'--dart-define=ENABLE_TOURMAPS_JARVIS=true',
-            '--dart-define=TOURMAPS_API_BASE_URL=https://tourmaps-api-62-171-153-218.sslip.io',
-            '--dart-define=TOURMAPS_JARVIS_URL=https://tourmaps-api-62-171-153-218.sslip.io/api/v1/tourist/chat',*realtime],b.SOURCE_DIR,env)
+            '--build-name='+version,'--build-number='+str(number),*b.app_defines(),*realtime],b.SOURCE_DIR,env)
         bundle=b.SOURCE_DIR/'build/app/outputs/bundle/release/app-release.aab'
         verify_signed_jar(bundle,key,signing['keyAlias'],env,java_bin,CHANNELS['original']['cert'])
         tool=b.ROOT/'bundletool.jar'

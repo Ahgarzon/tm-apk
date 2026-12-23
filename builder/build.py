@@ -22,7 +22,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 from diagnostics import failure_category
-from native_qa import native_output, wait_until_booted, diagnose_crash, assert_no_target_crash
+from native_qa import (native_output, wait_until_booted, wait_until_calm, diagnose_crash, assert_no_target_crash,
+                       Phone, meet_guide, screen_reader)
 from team_requests import check_environment
 from channels import CHANNELS, next_number, version_name, identity, verified_pair
 from source_gate import verify_dedicated_api_source
@@ -137,6 +138,21 @@ def latest_source():
     return sha
 
 
+def guide():
+    """Who the tourist talks to in this build. TOURMAPS_GUIDE=Jarvis brings the previous one back."""
+    name = os.environ.get('TOURMAPS_GUIDE') or 'Boro'
+    if name not in ('Boro', 'Jarvis'):
+        raise ValueError('Unknown guide')
+    return name
+
+
+def app_defines():
+    """What every published Android build tells the app, besides its Firebase project."""
+    return ['--dart-define=ENABLE_TOURMAPS_JARVIS=true', '--dart-define=TOURMAPS_BORO='+str(guide() == 'Boro').lower(),
+            '--dart-define=TOURMAPS_API_BASE_URL=https://tourmaps-api-62-171-153-218.sslip.io',
+            '--dart-define=TOURMAPS_JARVIS_URL=https://tourmaps-api-62-171-153-218.sslip.io/api/v1/tourist/chat']
+
+
 def resources():
     wrapper = SOURCE_DIR / 'android/gradle/wrapper/gradle-wrapper.jar'
     download('https://raw.githubusercontent.com/gradle/gradle/v8.14.0/gradle/wrapper/gradle-wrapper.jar',
@@ -179,11 +195,21 @@ def prepare_tools(pilot_signing=True):
     return env
 
 
-def prepare_source(source, pilot_signing=True):
-    run('clone', ['git', 'clone', '--quiet', '--depth=1', '--single-branch', '--branch', BRANCH, SOURCE, SOURCE_DIR], env=SOURCE_ENV)
+def prepare_source(source, pilot_signing=True, for_release=True):
+    """Everything to compile that commit. A release is the head of the reviewed branch and passes every test;
+    the matrix of emulators only needs to compile a commit of any branch."""
+    if for_release:
+        run('clone', ['git', 'clone', '--quiet', '--depth=1', '--single-branch', '--branch', BRANCH, SOURCE, SOURCE_DIR], env=SOURCE_ENV)
+    else:
+        SOURCE_DIR.mkdir()
+        for args in (['init', '--quiet'], ['fetch', '--quiet', '--depth=1', SOURCE, source],
+                     ['checkout', '--quiet', '--detach', 'FETCH_HEAD']):
+            run('clone', ['git', *args], SOURCE_DIR, SOURCE_ENV)
     if output(['git', 'rev-parse', 'HEAD'], cwd=SOURCE_DIR) != source:
         raise ValueError('Source changed during checkout; retry a fresh cycle')
     verify_dedicated_api_source(SOURCE_DIR)
+    if guide() == 'Boro' and not (SOURCE_DIR / 'lib/boro/boro_identity.dart').is_file():
+        raise ValueError('Boro is not in this source yet')
     resources()
     run('linux-filemode', ['git', 'config', 'core.fileMode', 'false'], SOURCE_DIR)
     env = prepare_tools(pilot_signing=pilot_signing)
@@ -203,6 +229,8 @@ def prepare_source(source, pilot_signing=True):
     (SOURCE_DIR / 'android/app/google-services.json').write_text(json.dumps(firebase))
     flutter = ROOT / 'flutter/bin/flutter'
     run('dependencies', [flutter, 'pub', 'get', '--enforce-lockfile'], SOURCE_DIR, env)
+    if not for_release:
+        return env
     # Widget tests exercise iOS too. Its transport gate rejects the Android-only
     # HTTP default before the mocked request runs, so supply the dedicated HTTPS
     # API only to the test compiler. The APK's own build settings are unchanged.
@@ -221,6 +249,30 @@ def prepare_source(source, pilot_signing=True):
     if output(['git', 'status', '--porcelain'], cwd=SOURCE_DIR):
         raise ValueError('Source mutated during preparation')
     return env
+
+
+def guide_present(adb, env, activity, channel):
+    """Nothing is published if the tourist cannot find and open the guide, or if he has two names."""
+    phone = Phone(adb, env, screen_reader(env, ROOT))
+    try:
+        for attempt in (1, 2):
+            try:
+                met = meet_guide(phone, guide())
+                break
+            except RuntimeError as problem:
+                print(f'Native QA: attempt {attempt}: {problem}.', flush=True)
+                if attempt == 2:
+                    raise RuntimeError(str(problem)+'; no publication') from None
+                # A slow emulator gets one more chance, from the beginning and with what it already answered.
+                phone.shell('am force-stop '+PACKAGE)
+                native_output([*adb, 'shell', 'am', 'start', '-W', '-n', PACKAGE+'/'+activity], env, 'launch')
+        assert_no_target_crash(adb, env)
+    except RuntimeError:
+        diagnose_crash(adb, env, channel)
+        raise
+    finally:
+        phone.close()
+    print('Native QA: '+guide()+' is on the map and his chat opens. First run: '+', '.join(met)+'.', flush=True)
 
 
 def native_smoke(apk, env, activity, channel='pilot'):
@@ -248,7 +300,7 @@ def native_smoke(apk, env, activity, channel='pilot'):
     try:
         run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=180)
         wait_until_booted(adb, env, process)
-        print('Native QA: isolated emulator fully booted.', flush=True)
+        print(f'Native QA: isolated emulator fully booted; calm after {wait_until_calm(adb, env)} s.', flush=True)
         previous = ROOT / ('previous-'+channel+'.apk')
         download(baseline['url'], previous, baseline['sha256'])
         run('install-previous-'+channel, [*adb, 'install', str(previous)], env=env, timeout=120)
@@ -279,8 +331,10 @@ def native_smoke(apk, env, activity, channel='pilot'):
             diagnose_crash(adb, env, channel)
             raise
         print('Native QA: app launched and remained alive without fatal crash.', flush=True)
+        guide_present(adb, env, activity, channel)
         lease('check', 'qa-isolated')
-        return {'native_runtime_smoke': True, 'update_from': baseline['baseline'],
+        return {'native_runtime_smoke': True, 'guide': guide(), 'guide_opens_from_map': True,
+                'update_from': baseline['baseline'],
                 'without_uninstall_or_data_clear': True, 'android_api': 35,
                 'physical_device': False, 'gps_voice_real_acceptance': False}
     finally:
@@ -366,10 +420,7 @@ def main():
         print('Source tests and error-level analysis passed; compiling compatible Android pilot. Free disk GiB='+str(round(shutil.disk_usage(ROOT).free/1024**3, 1)), flush=True)
         lease('check')
         run('apk-build', [flutter, 'build', 'apk', '--release', '--no-pub', '--build-name='+version,
-            '--build-number='+str(number), '--dart-define=ENABLE_TOURMAPS_JARVIS=true',
-            '--dart-define=TOURMAPS_API_BASE_URL=https://tourmaps-api-62-171-153-218.sslip.io',
-            '--dart-define=TOURMAPS_JARVIS_URL=https://tourmaps-api-62-171-153-218.sslip.io/api/v1/tourist/chat',
-            *realtime_defines], SOURCE_DIR, env)
+            '--build-number='+str(number), *app_defines(), *realtime_defines], SOURCE_DIR, env)
         apk = SOURCE_DIR / 'build/app/outputs/flutter-apk/app-release.apk'
         build_tools = Path(env['ANDROID_HOME']) / 'build-tools/36.0.0'
         bundle = json.loads(os.environ['TOURMAPS_ORIGINAL_SIGNING_JSON'])

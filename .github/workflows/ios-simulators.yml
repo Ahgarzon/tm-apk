@@ -1,0 +1,96 @@
+name: TourMaps iPhone simulators
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full SHA of the app commit to walk through
+        required: true
+        type: string
+      macs:
+        description: Free Macs of builder/ios_simulators.py, separated by spaces
+        required: true
+        default: macos-26 xcode-27
+        type: string
+      store_checks:
+        description: Also run what the store archive checks before it signs
+        required: true
+        default: true
+        type: boolean
+  push:
+    # Until this file is in main nobody can start it by hand: pushing a new
+    # request does it.
+    branches: ['claude/boro-publico-*']
+    paths: ['builder/requests/ios-simulators.json']
+permissions:
+  contents: read
+jobs:
+  check:
+    # Only Ahgarzon, also when somebody repeats a run.
+    if: github.actor_id == '114458437' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.asked.outputs.commit }}
+      macs: ${{ steps.asked.outputs.macs }}
+    steps:
+      - name: Get only this public builder, pinned to this workflow revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          python3 -m unittest discover -s builder -p 'test_ios_simulators.py'
+      - id: asked
+        name: Accept only a full commit SHA and known Macs
+        env:
+          REQUESTED_COMMIT: ${{ inputs.source_commit }}
+          REQUESTED_MACS: ${{ inputs.macs }}
+          REQUESTED_STORE_CHECKS: ${{ inputs.store_checks }}
+        run: python3 builder/ios_simulators.py check
+  walk:
+    needs: check
+    name: ${{ matrix.mac }} (${{ matrix.phones }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.macs) }}
+    # Every Mac does the whole job: a free one is hard to get, so none waits for another.
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 170
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app
+      MAC: ${{ matrix.mac }}
+      PHONES: ${{ matrix.phones }}
+      SOURCE_COMMIT: ${{ needs.check.outputs.commit }}
+    steps:
+      - name: Get only this public builder, pinned to this workflow revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Compile exactly that commit of the private app
+        env:
+          TOURMAPS_SOURCE_SSH_KEY: ${{ secrets.TOURMAPS_SOURCE_SSH_KEY }}
+        run: python3 builder/ios_simulators.py build
+      - name: Walk through the app on each phone
+        run: python3 builder/ios_simulators.py walk "$PHONES"
+      - name: Encrypt the pictures and the complete output
+        if: always()
+        run: python3 builder/ios_simulators.py seal
+      - name: Keep the encrypted output three days
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: walk-${{ matrix.result }}
+          path: ${{ runner.temp }}/ios-simulators/sealed/walk.cms
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
