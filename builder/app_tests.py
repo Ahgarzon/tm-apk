@@ -5,11 +5,13 @@ seal. The source is private and those logs are public, so they show only counts
 and the names of failed tests. The complete output leaves the runner encrypted
 for app_tests_recipient.pem and is kept three days.
 
-On the PC that has the private key, this says what failed and why:
-    python builder/app_tests.py read RUN_ID
-It ends with 0 when everything passed, 1 when something failed and 2 when the run
-is not complete. The key is the file named by APP_TESTS_KEY or, without it, by
-tmp/app-tests-key.txt (ignored by Git).
+On the PC that has the private key:
+    python builder/app_tests.py ask COMMIT     starts a run, waits for it and reads it
+    python builder/app_tests.py read RUN_ID    only waits and reads
+Both say what failed and why. They end with 0 when everything passed, 1 when
+something failed and 2 when the run is not complete. COMMIT is a full SHA that is
+already in GitHub, in any branch of the app. The key is the file named by
+APP_TESTS_KEY or, without it, by tmp/app-tests-key.txt (ignored by Git).
 """
 import datetime as dt
 import hashlib
@@ -72,15 +74,19 @@ def output(**values):
         file.writelines(f'{name}={value}\n' for name, value in values.items())
 
 
+def full_sha(commit):
+    if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit):
+        raise RuntimeError('source_commit must be the full SHA of a commit of the app')
+    return commit
+
+
 def check():
     """The commit asked by hand, or written in the pushed request file."""
     if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
         commit = os.environ['REQUESTED_COMMIT']
     else:
         commit = json.loads((BUILDER / 'requests/app-tests.json').read_text(encoding='utf-8'))['source_commit']
-    if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit):
-        raise RuntimeError('source_commit must be the full SHA of a commit of the app')
-    print('App commit to test:', commit)
+    print('App commit to test:', full_sha(commit))
     output(commit=commit)
 
 
@@ -142,12 +148,13 @@ def flutter_report(lines, root=''):
     files, tests, said, passed = {}, {}, {}, set()
 
     def fail(number):
-        test = tests[number]
-        printed, errors = said.get(number, ([], []))
+        test, (printed, errors) = tests[number], said[number]
+        short = lambda text: text.replace('file://' + root, '').replace(root, '') if root else text
         report['failed'] += 1
         report['failures'].append({
-            'name': test['name'].replace(root, ''), 'file': files.get(test['suiteID'], '').replace(root, ''),
-            'line': test.get('root_line') or test.get('line'), 'printed': '\n'.join(printed), 'why': '\n'.join(errors)})
+            'name': short(test['name']), 'file': short(files.get(test['suiteID'], '')),
+            'line': test.get('root_line') or test.get('line'),
+            'printed': short('\n'.join(printed)), 'why': short('\n'.join(errors))})
 
     for line in lines:
         try:
@@ -307,14 +314,20 @@ def explanation(failure, most=30):
     """The part of the output that tells why, without the frames of the framework."""
     printed, mark = failure.get('printed', ''), '══╡'
     text = printed[printed.index(mark):] if mark in printed else failure['why']
-    frame = re.compile(r'package:(?:flutter|flutter_test|test_api|stack_trace|matcher|fake_async)/|dart:|\(elided |asynchronous gap')
-    lines = [line for line in text.splitlines() if line.strip() and not frame.search(line)]
+    frame = re.compile(r'(?:#\d+ .*\()?(?:dart:|package:(?:flutter|flutter_test|test_api|stack_trace|matcher|fake_async)\b)'
+                       r'|\(elided |<asynchronous suspension>|=+ asynchronous gap')
+    lines = [line for line in text.splitlines() if line.strip() and not frame.match(line.strip())]
     return lines[:most] + ([f'... {len(lines) - most} more lines'] if len(lines) > most else [])
 
 
-def summary(results, jobs=()):
+def tally(reports):
+    passed, failed, skipped = (sum(report[name] for report in reports) for name in ('passed', 'failed', 'skipped'))
+    return f'{passed} passed, {failed} failed, {skipped} skipped'
+
+
+def summary(results, jobs=(), asked=None):
     """The lines to print and the exit code."""
-    lines, wrong, total = [], [], {'passed': 0, 'failed': 0, 'skipped': 0}
+    lines, wrong = [], []
     minutes = {job['name'].split()[-1]: job['minutes'] for job in jobs}
     parts, files, every = {result['part']: result for result in results}, 0, 0
     for part in [*map(str, range(1, PARTS + 1)), CHECKS]:
@@ -323,18 +336,18 @@ def summary(results, jobs=()):
             continue
         said = []
         for report in parts[part]['reports']:
-            said.append(f'{report["name"]} {report["passed"]} passed, {report["failed"]} failed, {report["skipped"]} skipped')
+            said.append(report['name'] + ' ' + tally([report]))
             files, every = files + report.get('files', 0), max(every, report.get('every_file', 0))
-            for name in total:
-                total[name] += report[name]
             if not report['complete']:
                 wrong.append(f'{report["name"]} of part {part} did not finish')
         lines.append(f'part {part:<6} {minutes.get(part, 0):4.1f} min  tests {parts[part]["seconds"] / 60:4.1f} min  ' + '; '.join(said))
     if files != every:
         wrong.append(f'{files} of {every} test files ran')
-    if len({result['commit'] for result in results}) > 1:
-        wrong.append('the parts tested different commits')
-    lines.append(f'TOTAL {total["passed"]} passed, {total["failed"]} failed, {total["skipped"]} skipped; {files} of {every} Flutter test files')
+    if len({result['commit'] for result in results} | ({asked} if asked else set())) > 1:
+        wrong.append('not every part tested the same commit that was asked')
+    reports = [report for result in results for report in result['reports']]
+    flutter, others = ([x for x in reports if (x['name'] == 'flutter') is wanted] for wanted in (True, False))
+    lines += [f'FLUTTER {tally(flutter)}, {files} of {every} test files', f'THE REST {tally(others)}']
     number = 0
     for part, result in sorted(parts.items()):
         for report in result['reports']:
@@ -343,27 +356,67 @@ def summary(results, jobs=()):
                 place = f'{failure["file"]}:{failure["line"]}' if failure.get('file') else f'{report["name"]}'
                 lines += ['', f'{number}) {place}  {failure["name"]}  (part {part})', *('   ' + x for x in explanation(failure))]
     lines += ['NOT COMPLETE: ' + reason for reason in wrong]
-    return lines, 2 if wrong else 1 if total['failed'] else 0
+    return lines, 2 if wrong else 1 if any(report['failed'] for report in reports) else 0
 
 
-def read(run_id):
-    key = private_key()
+def local(*args):
+    """What a command of this PC answers. Git and gh use the account of gh, never a token of the environment."""
     env = {k: v for k, v in os.environ.items() if k not in ('GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_PAT')}
+    done = subprocess.run(args, cwd=BUILDER.parent, env=env, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if done.returncode:
+        raise RuntimeError(f'{args[0]}: {done.stderr.strip()}')
+    return done.stdout.strip()
 
-    def gh(*args):
-        result = subprocess.run(['gh', *args, '--repo', REPOSITORY], env=env, capture_output=True, text=True, encoding='utf-8')
-        if result.returncode:
-            raise RuntimeError('gh: ' + result.stderr.strip())
-        return result.stdout
 
-    view = json.loads(gh('run', 'view', run_id, '--json', 'status,conclusion,jobs,createdAt,updatedAt'))
+def gh(*args):
+    return local('gh', *args, '--repo', REPOSITORY)
+
+
+def newest_run():
+    return max((row['databaseId'] for row in json.loads(
+        gh('run', 'list', '--workflow', 'app-tests.yml', '--limit', '5', '--json', 'databaseId'))), default=0)
+
+
+def ask(commit):
+    """By hand once the workflow is in main. Before that, by pushing a new request."""
+    full_sha(commit)
+    private_key()
+    before = newest_run()
+    if 'app-tests.yml' in local('gh', 'api', f'repos/{REPOSITORY}/contents/.github/workflows', '--jq', '.[].name').split():
+        gh('workflow', 'run', 'app-tests.yml', '--ref', 'main', '-f', 'source_commit=' + commit)
+    else:
+        branch = local('git', 'branch', '--show-current')
+        if not branch.startswith('claude/boro-publico-'):
+            raise RuntimeError('Until the workflow is in main, ask from a branch claude/boro-publico-*')
+        request = 'builder/requests/app-tests.json'
+        now = dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')  # the same commit can be asked twice
+        (BUILDER.parent / request).write_text(json.dumps({'source_commit': commit, 'asked': now}) + '\n', encoding='utf-8')
+        local('git', 'commit', '--quiet', '-m', f'Pedir las pruebas de la app en {commit[:8]}',
+              '-m', 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>', '--', request)
+        local('git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
+              'push', '--quiet', 'origin', f'{local("git", "rev-parse", "HEAD")}:refs/heads/{branch}')
+    for _ in range(12):
+        time.sleep(5)
+        run_id = newest_run()
+        if run_id > before:
+            return read(str(run_id), commit)
+    raise RuntimeError('GitHub did not start the run')
+
+
+def read(run_id, asked=None):
+    key = private_key()
+    print(f'https://github.com/{REPOSITORY}/actions/runs/{run_id}')
+    for _ in range(120):
+        view = json.loads(gh('run', 'view', run_id, '--json', 'status,conclusion,jobs,startedAt,updatedAt'))
+        if view['status'] == 'completed':
+            break
+        time.sleep(20)
+    else:
+        raise RuntimeError('The run has not ended; read it again later')
     when = lambda text: dt.datetime.fromisoformat(text.replace('Z', '+00:00'))
     span = lambda first, last: (when(last) - when(first)).total_seconds() / 60
     jobs = [{'name': job['name'], 'minutes': span(job['startedAt'], job['completedAt'])}
-            for job in view['jobs'] if job['status'] == 'completed' and job['conclusion'] != 'skipped']
-    if view['status'] != 'completed':
-        print(f'Run {run_id} is {view["status"]}: {len(jobs)} of {len(view["jobs"])} jobs ended. Read it again later.')
-        return 2
+            for job in view['jobs'] if job['conclusion'] != 'skipped']
     folder = key.parent / f'run-{run_id}'
     shutil.rmtree(folder, ignore_errors=True)
     with tempfile.TemporaryDirectory() as temporary:
@@ -371,18 +424,29 @@ def read(run_id):
         for file in sorted(Path(temporary).rglob('*.cms')):
             unseal(file, key, folder / file.stem)
     results = [json.loads(file.read_text(encoding='utf-8')) for file in sorted(folder.glob('*/result.json'))]
-    lines, code = summary(results, jobs)
-    print(f'Run {run_id}: {view["conclusion"]} in {span(view["createdAt"], view["updatedAt"]):.1f} minutes, app commit '
+    lines, code = summary(results, jobs, asked)
+    print(f'{view["conclusion"]} in {span(view["startedAt"], view["updatedAt"]):.1f} minutes, app commit '
           + (results[0]['commit'] if results else 'unknown'))
-    print(*lines, '', f'Complete output: {folder}', sep='\n')
+    print(*lines, sep='\n')
+    for part in sorted(folder.iterdir()):
+        if not (part / 'result.json').is_file():
+            print(f'part {part.name}:', *last_words(part), sep='\n   ')
+            break
+    print('\nComplete output:', folder.as_posix())
     return code
+
+
+def last_words(part):
+    """Why a part ended before its tests."""
+    logs = [part / name for name in ('tools.log', 'source.log') if (part / name).is_file()]
+    return logs[0].read_text(encoding='utf-8', errors='replace').splitlines()[-5:] if logs else ['no output']
 
 
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8', errors='replace', line_buffering=True)
     try:
         command, *arguments = sys.argv[1:] or ['help']
-        actions = {'check': check, 'source': source, 'tools': tools, 'run': run, 'seal': seal, 'read': read}
+        actions = {'check': check, 'source': source, 'tools': tools, 'run': run, 'seal': seal, 'ask': ask, 'read': read}
         if command not in actions:
             raise SystemExit(__doc__)
         raise SystemExit(actions[command](*arguments))
