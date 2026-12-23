@@ -70,6 +70,13 @@ curl --fail --silent --show-error --location --retry 3 -o "$work/flutter.zip" \
 echo "$flutter_sha  $work/flutter.zip" | shasum -a 256 -c - >>"$log"
 unzip -q "$work/flutter.zip" -d "$work"
 rm "$work/flutter.zip"
+# Flutter gives Xcode one minute to print the settings of a project, tries twice and
+# then drops the whole archive. A busy free Mac needs more: wait up to ten minutes.
+# Without its stamp the tool builds itself again, with the versions it already pins.
+settings="$work/flutter/packages/flutter_tools/lib/src/ios/xcodeproj.dart"
+[[ "$(grep -c 'Duration timeout = const Duration(minutes: 1),' "$settings")" == 2 ]]
+perl -pi -e 's/Duration timeout = const Duration\(minutes: 1\),/Duration timeout = const Duration(minutes: 10),/' "$settings"
+rm "$work/flutter/bin/cache/flutter_tools.stamp"
 node_bin="$(ls -d "$RUNNER_TOOL_CACHE"/node/22.*/"$chip"/bin | tail -1)"
 python_bin="$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/"$chip"/bin | tail -1)"
 "$python_bin/python3" -m venv "$work/venv"
@@ -80,6 +87,7 @@ export PATH="$work/gems/bin:$node_bin:$work/flutter/bin:$work/venv/bin:$PATH"
 export PUB_CACHE="$work/pub" COCOAPODS_DISABLE_STATS=true FLUTTER_SUPPRESS_ANALYTICS=true LANG=en_US.UTF-8
 [[ "$(pod --version 2>>"$log")" == 1.16.2 && "$(node --version)" == v22.* ]]
 flutter --version >>"$log" 2>&1
+[[ -s "$work/flutter/bin/cache/flutter_tools.stamp" ]]
 
 step archive
 # Same names and values as the reviewed workflow. The recipe refuses to sign or
@@ -111,6 +119,8 @@ while kill -0 "$recipe" 2>/dev/null; do
     if [[ " $seen " != *" $name "* ]] && grep -Eq "${item%|*}" "$log"; then
       seen="$seen $name"
       echo "$(date -u +%H:%M:%S)   $name ($(( (SECONDS - started) / 60 )) min)"
+      # From here on nothing uses the simulator of the native tests: leave the Mac to the archive.
+      [[ "$name" != signing-settings ]] || xcrun simctl shutdown all >>"$log" 2>&1 || true
     fi
   done
   if (( SECONDS - started > 315 * 60 )); then

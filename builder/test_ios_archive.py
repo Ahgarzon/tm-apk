@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -58,6 +59,31 @@ class IosArchive(unittest.TestCase):
         self.assertIn('echo "$flutter_sha  $work/flutter.zip" | shasum -a 256 -c -', rest)
         for only in ('arm64', 'x64', '/opt/homebrew', '/usr/local'):
             self.assertNotIn(only, rest)
+
+    def test_a_slow_mac_gets_time_to_answer_before_the_archive_is_dropped(self):
+        # Run 51315408169: 75 minutes lost because Xcode took over a minute to print its settings.
+        unzip, limit, stamp, tool = (SCRIPT.index(x) for x in (
+            'unzip -q', "perl -pi -e 's/Duration timeout", 'rm "$work/flutter/bin/cache/flutter_tools.stamp"',
+            'flutter --version >>"$log"'))
+        self.assertTrue(unzip < limit < stamp < tool)
+        # Another Flutter with other limits stops here, not after an hour.
+        self.assertIn("""[[ "$(grep -c 'Duration timeout = const Duration(minutes: 1),' "$settings")" == 2 ]]""", SCRIPT)
+        self.assertIn('[[ -s "$work/flutter/bin/cache/flutter_tools.stamp" ]]', SCRIPT[tool:])
+        self.assertIn('[[ "$name" != signing-settings ]] || xcrun simctl shutdown all', SCRIPT)
+
+    def test_two_kinds_of_mac_can_race_but_never_two_of_the_same(self):
+        self.assertIn('group: tourmaps-ios-store-archive-${{ inputs.runner }}\n      cancel-in-progress: false', FLOW)
+
+    @unittest.skipIf(os.name == 'nt', 'needs the perl of a Mac or Linux')
+    def test_the_longer_wait_changes_both_limits_and_nothing_else(self):
+        line = next(x for x in SCRIPT.splitlines() if x.startswith('perl -pi -e'))
+        before = ('a({\n    Duration timeout = const Duration(minutes: 1),\n  })\n'
+                  'b({\n    Duration timeout = const Duration(minutes: 1),\n    Duration other = const Duration(minutes: 1),\n  })\n')
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, 'xcodeproj.dart')
+            file.write_text(before)
+            subprocess.run(['bash', '-c', line], env={**os.environ, 'settings': str(file)}, check=True)
+            self.assertEqual(file.read_text(), before.replace('timeout = const Duration(minutes: 1)', 'timeout = const Duration(minutes: 10)'))
 
     def test_does_not_upload_to_apple(self):
         for word in ('altool', 'app-store-connect', 'APP_STORE_CONNECT'):
