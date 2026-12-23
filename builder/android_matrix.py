@@ -44,7 +44,7 @@ DEVICES = {
     'android-14-grande': phone(34, 448, 998, 240, 'Quien fue Francisco Jose de Caldas'),
     'android-15-frances-letra-muy-grande': phone(35, 411, 914, 420, 'Que visiter dans le centre', letters=1.5, dark=True,
                                                  accept=False, language='fr-FR'),
-    'android-16-normal': phone(36, 412, 915, 420, 'Marcame una ruta cerca de mi', buttons=False),
+    'android-16-normal': phone(36, 412, 915, 420, 'Marcame una ruta cerca de mi'),
 }
 LAST_WITH_JARVIS = 95  # the versions after it have Boro
 
@@ -219,7 +219,8 @@ def table_text(made, results):
              '|---'*(len(COLUMNS)+4)+'|']
     notes, bad = [], 0
     for name in made['devices']:
-        result, device = results.get(name, {}), DEVICES[name]
+        result = results.get(name, {})
+        device = result.get('device') or DEVICES[name]  # a run is read days later, when this list may be another
         checks, wrong = result.get('checks', {}), verdict(result)
         bad += bool(wrong)
         looks = f"{device['width']}×{device['height']}" + (f", letra {device['letters']}" if device['letters'] != 1 else '') + (

@@ -351,8 +351,10 @@ class Phone:
         return image if image.startswith(b'\x89PNG\r\n\x1a\n') and image.endswith(b'IEND\xaeB`\x82') else b''
 
 
-def reach_map(phone, guide, fresh=True, limit=240, calm=10):
-    """Answers what a visitor is asked until only the map and the guide are left. Returns fixed words for it all."""
+def reach_map(phone, guide, fresh=True, limit=240, calm=10, reopen=None):
+    """Answers what a visitor is asked until only the map and the guide are left. Returns fixed words for it all.
+    With `reopen`, whoever ends at the home screen of Android opens the app again, as any visitor would: its window of
+    permissions may freeze, or outlive an app that was closed."""
     met, refused, begun = [], [], time.monotonic()
     quiet = begun
     away = 0
@@ -383,7 +385,10 @@ def reach_map(phone, guide, fresh=True, limit=240, calm=10):
         elif away == 4:  # an old reader may not see the window in front: first a new one
             phone.close()
         elif away >= 8:  # a page of the settings or the browser in front of the app
-            if nodes:
+            if reopen and 'another-app-closed' in met:
+                met.append('opened-again')
+                reopen()
+            elif nodes:
                 met.append('another-app-closed')
                 phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
             away, quiet = 0, now

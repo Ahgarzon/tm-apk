@@ -36,7 +36,8 @@ ENOUGH = 3  # answers to four calls by his name
 PHONE_VOICE = re.compile('TTS dispatch|Synthesis request|NetworkSynthesizer')  # how Google's voices tell that they speak
 PLAYER = re.compile(r'NuPlayerDriver.*(?:created, clientPid\((\d+)|, \(1, 0, 0\), loop)')  # and Android, that an app plays a file
 LISTENING = ('Escuchando', 'Listening', 'Écoute')
-BUTTONS = re.compile(r'com\.android\.systemui:id/(back|home|home_button|recent_apps)$')  # the ones of the phone itself
+# The buttons of the phone itself. From Android 15 on, the launcher of the emulator draws them.
+BUTTONS = re.compile(r'com\.(android\.systemui|google\.android\.apps\.nexuslauncher):id/(back|home|home_button|recent_apps)$')
 PROBLEM = re.compile(  # the texts of the app for a question without an answer
     'no está disponible|Se perdió la conexión|tardó más de lo normal|Hay muchas consultas|límite de consultas|cupo '
     'semanal|no quedó confirmada|no llegó completo|llegó incompleta|is not available|connection to .* dropped|took '
@@ -504,6 +505,11 @@ def questions(phone):
                for line in phone.shell('logcat -d -b system', timeout=120).splitlines())
 
 
+def opened_again(met):
+    """It is told, because an app that goes away by itself looks the same. A crash of the app fails on its own."""
+    return ', y hubo que volver a abrirla' if 'opened-again' in met else ''
+
+
 def first_visit(visit, apk):
     """A new visitor, from the installation to the last goodbye."""
     phone, device = visit.phone, visit.device
@@ -514,9 +520,10 @@ def first_visit(visit, apk):
         visit.launch()
         time.sleep(4)
         visit.picture('primera-pantalla')
-        met = reach_map(phone, visit.guide)
+        met = reach_map(phone, visit.guide, reopen=visit.launch)
         visit.result['met'] = met
-        visit.told('abre', 'privacy-accepted' in met, f"{sum(word.startswith('permission-') for word in met)} permisos")
+        visit.told('abre', 'privacy-accepted' in met,
+                   f"{sum(word.startswith('permission-') for word in met)} permisos"+opened_again(met))
     width, height = [round(device[side]*device['density']/160) for side in ('width', 'height')]
     with visit.step('en-el-mapa'):
         time.sleep(5)
@@ -629,7 +636,7 @@ def update(visit, before, apk):
         phone.ask('uninstall', PACKAGE, timeout=120)
         install(visit, before, 'install-public')
         visit.launch()
-        reach_map(phone, visit.plan['guide_before'])
+        reach_map(phone, visit.plan['guide_before'], reopen=visit.launch)
         time.sleep(5)
         visit.result['memory_public'] = visit.memory()
         phone.ask('shell', 'input', 'keyevent', 'KEYCODE_HOME')
@@ -643,14 +650,14 @@ def update(visit, before, apk):
             raise RuntimeError('It was not an update')
         visit.questions_before = questions(phone)-ours
         visit.launch()
-        met = reach_map(phone, visit.guide, fresh=False)
+        met = reach_map(phone, visit.guide, fresh=False, reopen=visit.launch)
         if 'privacy-accepted' in met:
             raise RuntimeError('It asked for the privacy notice again')
         time.sleep(4)
         visit.picture('mapa-actualizado')
         now = stored(visit)
         lost = sorted(name for name in kept if name.startswith('flutter.') and now.get(name) != kept[name])
-        visit.told('actualiza', not lost, f'{old} a {new}, {len(kept)} datos' if not lost
+        visit.told('actualiza', not lost, f'{old} a {new}, {len(kept)} datos'+opened_again(met) if not lost
                    else 'cambió: '+', '.join(name.partition('.')[2] for name in lost))
     with visit.step('recuerda'):
         visit.open_chat()

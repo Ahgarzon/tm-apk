@@ -118,7 +118,7 @@ class Request(unittest.TestCase):
                              ('buttons', {True, False})):
             self.assertEqual({row[name] for row in phones}, values)
         # From Android 15 on the bar of the three buttons is painted by Android, and by day and by night in another colour.
-        self.assertTrue(any(row['buttons'] and row['dark'] and row['api'] >= 35 for row in phones))
+        self.assertEqual({row['dark'] for row in phones if row['buttons'] and row['api'] >= 35}, {True, False})
         self.assertGreaterEqual(sum(row['accept'] and row['language'] == 'es-CO' for row in phones), 5)  # they call him
         self.assertTrue(any(row['memory'] == 2048 for row in phones) and any(row['letters'] > 1 for row in phones))
         for row in phones:
@@ -223,6 +223,20 @@ class Screens(unittest.TestCase):
         with FakePhone(*[[node('Ajustes', package='com.android.settings')]]*8, MAP) as phone:
             self.assertIn('another-app-closed', native_qa.reach_map(phone, 'Boro', fresh=False))
             self.assertEqual(phone.touched, ['new reader', 'KEYCODE_BACK'])
+
+    def test_somebody_left_at_the_home_screen_opens_the_app_again(self):
+        # What Android 15 and 16 did: their window of permissions froze, or stayed when the app had been closed.
+        home = [node('Gmail', package='com.google.android.apps.nexuslauncher')]
+        with FakePhone(home) as phone:
+            self.assertEqual(native_qa.reach_map(phone, 'Boro', fresh=False, reopen=lambda: phone.tap(home[0])
+                                                 or phone.screens.__setitem__(slice(None), [MAP])),
+                             ['another-app-closed', 'opened-again'])
+            self.assertEqual(phone.touched, ['new reader', 'KEYCODE_BACK', 'new reader', 'Gmail'])
+            self.assertLess(phone.now, 60)
+        with FakePhone(home) as phone, self.assertRaisesRegex(RuntimeError, 'not on the map'):
+            native_qa.reach_map(phone, 'Boro', fresh=False)  # a release does not get a second chance
+        self.assertEqual([driver.opened_again(met) for met in (['opened-again'], ['another-app-closed'])],
+                         [', y hubo que volver a abrirla', ''])
 
     def test_a_question_that_takes_to_close_is_touched_once(self):
         allow = [dialog('permission_allow_button')]
@@ -370,9 +384,9 @@ def screen(width, height, *pieces, more=0):
 class PhoneButtons(unittest.TestCase):
     BAR, BACK, HOME = (0, 60, 90, 80), (10, 60, 30, 80), (40, 60, 60, 80)
 
-    def look(self, bar, drawing, pictures=1, buttons=True):
+    def look(self, bar, drawing, pictures=1, buttons=True, drawn_by='com.android.systemui'):
         """How a visit with that bar ends. The drawing of each button is smaller than what can be touched."""
-        nodes = [node(package='com.android.systemui', id='com.android.systemui:id/'+name, box=box)
+        nodes = [node(package=drawn_by, id=drawn_by+':id/'+name, box=box)
                  for name, box in (('back', self.BACK), ('home', self.HOME), ('home_button', self.HOME))] if bar else [BAR]
         raw = screen(90, 80, (self.BAR, bar or (0, 0, 0)), *(((left+6, top+6, left+14, top+14), drawing)
                                                              for left, top, *_ in (self.BACK, self.HOME)))
@@ -405,6 +419,12 @@ class PhoneButtons(unittest.TestCase):
             self.assertEqual(self.look(bar, drawing), {'good': True, 'detail': ''})
         self.assertEqual(self.look(None, (0, 0, 0)), {'good': False, 'detail': 'no aparecieron'})
         self.assertIsNone(self.look(None, (0, 0, 0), buttons=False)['good'])
+
+    def test_the_ones_that_the_launcher_draws_on_android_15_count_too(self):
+        # Its colours by night, over the white of the app: they were there and could hardly be seen.
+        faint = self.look((140, 141, 145), (197, 198, 208), drawn_by='com.google.android.apps.nexuslauncher')
+        self.assertEqual(faint, {'good': False,
+                                 'detail': 'no se distinguen en 1 de 1 capturas, desde 01-saludo-0 (2.0 a 1)'})
 
 
 class PhoneWithEars(FakePhone):
@@ -488,6 +508,12 @@ class Table(unittest.TestCase):
         text, bad = self.told(None)
         self.assertEqual(bad, 1)
         self.assertIn('**falta**', text)
+
+    def test_a_phone_that_is_no_longer_in_the_list_can_still_be_read(self):
+        old = {**self.result(), 'name': 'android-14-grande-frances', 'device': matrix.phone(34, 448, 998, 320, 'Que visiter')}
+        text, bad = matrix.table_text({'guide': '?', 'devices': [old['name']]}, {old['name']: old})
+        self.assertEqual(bad, 0)
+        self.assertIn('| android-14-grande-frances | 448×998 | acepta |', text)
 
     def test_it_says_on_how_many_phones_he_heard_his_name(self):
         phones = {name: {**self.result(oye_boro={'good': good, 'detail': ''}), 'calls': {'oye-boro': calls} if calls else {}}
