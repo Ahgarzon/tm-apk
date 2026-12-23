@@ -451,9 +451,9 @@ def in_the_cities(visit):
 
 def answers_to_his_name(visit, check, go):
     """«Boro», said out loud once by each synthetic voice, always from the same screen. No question goes to the public
-    assistant. A miss is of the app when the word reached it whole, and of the emulator when it was cut. Of 40 calls whose
-    sound was read inside the app, he answered to all the 16 whole ones, with two lines of CUT at the most, and to 13 of
-    the 24 others, with 26 or more. If all that is known is that they were cut, they are said again."""
+    assistant. A miss counts against the app when the emulator wrote no line of CUT, and proves nothing when it did. Of
+    88 calls whose sound was read inside the app, he answered to all the 41 words that arrived whole and to 26 of the 47
+    with silence in the middle. One piece of 15 ms is enough at times. If every miss was cut, they are said again."""
     took, heard, cut = [], 0, 0
     for voice in (*VOICES, *VOICES):
         if len(took) >= len(VOICES) and cut < len(took):
@@ -466,7 +466,7 @@ def answers_to_his_name(visit, check, go):
             heard += 1
             if heard == 1:
                 visit.picture(check)
-        elif lines > 5 or not re.match(r'\d', took[-1]):
+        elif lines or not re.match(r'\d', took[-1]):
             cut += 1
     print(f'Matrix: he answered {heard} of {len(took)} times, and the emulator had cut {cut} of the others; seconds that '
           'the phone took to hear each voice: '+', '.join(took), flush=True)
@@ -707,6 +707,7 @@ def buttons_in_sight(visit):
 def health(visit):
     """Crashes, freezes and errors of the app in the whole visit, as fixed words."""
     phone = visit.phone
+    time.sleep(20)  # Android wrote «ANR in» up to 15 s after the freeze: read earlier, one passed for no freeze at all
     log = phone.ask('logcat', '-d', '-b', 'main', '-b', 'system', '-b', 'crash', timeout=120).decode('utf-8', 'replace')
     (b.LOG / 'phone.log').write_text(log, encoding='utf-8')
     for number, file in enumerate(phone.shell('ls /data/anr').split()):

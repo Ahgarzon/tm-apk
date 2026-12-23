@@ -305,6 +305,15 @@ class Checks(unittest.TestCase):
             self.assertEqual(sorted(file.name for file in (Path(folder) / 'antes').iterdir()),
                              ['01-mapa.png', 'phone.log', 'threads-0.txt', 'threads-1.txt'])
 
+    def test_a_freeze_that_android_is_still_writing_down_counts(self):
+        # Android 14: the log was read while Android was taking the threads of the app, before the line that says so.
+        with tempfile.TemporaryDirectory() as folder, patch.object(driver.b, 'LOG', Path(folder)), FakePhone([]) as phone:
+            phone.shell = lambda *_, **__: ''
+            phone.ask = lambda *_, **__: f"ActivityManager: {'ANR in ' if phone.now >= 15.4 else ''}{PACKAGE}\n".encode()
+            visit = driver.Visit(phone, 'x', {}, {'guide': 'Boro'})
+            driver.health(visit)
+        self.assertIs(visit.result['checks']['sin-bloqueos']['good'], False)
+
     def test_sound_is_told_from_silence(self):
         self.assertEqual(driver.loud(array.array('h', [0]*16000+[3000, -3000]*8000).tobytes()+b'\0'), 1.0)
         self.assertEqual(driver.loud(b''), 0)
@@ -494,13 +503,13 @@ class HisName(unittest.TestCase):
         self.assertEqual(self.called(4, 4), [(True, [4, 4, 0]), (True, [4, 4, 0])])
 
     def test_a_word_that_arrived_whole_and_was_not_answered_fails(self):
-        for log in ('', self.LATE*2, 'W AudioFlinger: RecordThread: buffer overflow\n'*500):  # there it is the app that is late
+        for log in ('', 'W AudioFlinger: RecordThread: buffer overflow\n'*500):  # there it is the app that is late
             self.assertEqual(self.called(0, 0, log), [(False, [0, 4, 0]), (False, [0, 4, 0])])
             self.assertEqual(self.called(3, 4, log), [(False, [3, 4, 0]), (True, [4, 4, 0])])
         self.assertEqual(self.called(0, 4, language='en-US'), [(None, [0, 4, 0]), (True, [4, 4, 0])])  # not promised
 
     def test_a_word_cut_by_the_emulator_proves_nothing_against_the_app(self):
-        for log in (self.LATE*26, self.LATE_14*26, self.BROKEN*90):
+        for log in (self.LATE, self.LATE_14*26, self.BROKEN*90):
             self.assertEqual(self.called(1, 4, log), [(True, [1, 4, 3]), (True, [4, 4, 0])])
             self.assertEqual(self.called(0, 0, log), [(None, [0, 8, 8])]*2)  # said again, and still nothing is known
 
