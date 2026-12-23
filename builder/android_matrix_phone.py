@@ -456,8 +456,9 @@ def answers_to_his_name(visit, check, go):
     """«Boro», said out loud once by each synthetic voice, always from the same screen. No question goes to the public
     assistant. A miss counts against the app when the emulator wrote no line of CUT, and proves nothing when it did. Of
     88 calls whose sound was read inside the app, he answered to all the 41 words that arrived whole and to 26 of the 47
-    with silence in the middle. One piece of 15 ms is enough at times. If every miss was cut, they are said again."""
-    took, heard, cut = [], 0, 0
+    with silence in the middle. One piece of 15 ms is enough at times. If every miss was cut, they are said again: with a
+    microphone that works he heard some of them on 62 of 62 screens, so to hear none is a failure too."""
+    took, heard, cut, dead = [], 0, 0, False
     for voice in (*VOICES, *VOICES):
         if len(took) >= len(VOICES) and cut < len(took):
             break
@@ -465,19 +466,22 @@ def answers_to_his_name(visit, check, go):
         # Up to Android 11 the log writes once a line that repeats, until somebody writes another: 1138 cuts looked like none.
         since = visit.phone.shell("log -t Matrix call; date '+%m-%d %H:%M:%S.000'")
         took.append(visit.sound.say(voice) or 'nada')
-        lines = len(CUT.findall(visit.phone.shell(f"logcat -d -b main -T '{since}'", timeout=120)))
+        lines = CUT.findall(visit.phone.shell(f"logcat -d -b main -T '{since}'", timeout=120))
+        silent = 'pcm_readi failed' in lines or not re.match(r'\d', took[-1])  # as in Android 16: nothing to hear
+        dead |= silent
         if visit.phone.until(visit.chat, 12):
             heard += 1
             if heard == 1:
                 visit.picture(check)
-        elif lines or not re.match(r'\d', took[-1]):
+        elif lines or silent:
             cut += 1
     print(f'Matrix: he answered {heard} of {len(took)} times, and the emulator had cut {cut} of the others; seconds that '
           'the phone took to hear each voice: '+', '.join(took), flush=True)
     visit.result['calls'][check] = [heard, len(took), cut]
     # The app only promises it in Spanish, because that is the language of the ear that Android has.
     missed = False if visit.device['language'].startswith('es') else None
-    return visit.told(check, missed if heard+cut < len(took) else heard > 0 or None, f'{heard} de {len(took)} veces'
+    return visit.told(check, True if heard and heard+cut == len(took) else None if dead and cut == len(took) else missed,
+                      f'{heard} de {len(took)} veces'
                       + (f'; en {cut} el emulador cortó la palabra' if cut else ''))
 
 

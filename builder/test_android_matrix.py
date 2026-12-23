@@ -527,9 +527,11 @@ class HisName(unittest.TestCase):
         self.assertEqual(self.called(0, 4, language='en-US'), [(None, [0, 4, 0]), (True, [4, 4, 0])])  # not promised
 
     def test_a_word_cut_by_the_emulator_proves_nothing_against_the_app(self):
-        for log in (self.LATE, self.LATE_14*26, self.BROKEN*90):
+        for log, never in ((self.LATE, False), (self.LATE_14*26, False), (self.BROKEN*90, None), (self.LATE+self.BROKEN, None)):
             self.assertEqual(self.called(1, 4, log), [(True, [1, 4, 3]), (True, [4, 4, 0])])
-            self.assertEqual(self.called(0, 0, log), [(None, [0, 8, 8])]*2)  # said again, and still nothing is known
+            # Said again and never heard: he is deaf, unless the microphone of that emulator gives nothing at all.
+            self.assertEqual(self.called(0, 0, log), [(never, [0, 8, 8])]*2)
+            self.assertEqual(self.called(0, 0, log, language='en-US'), [(None, [0, 8, 8])]*2)
 
 
 class Table(unittest.TestCase):
