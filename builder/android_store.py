@@ -325,34 +325,32 @@ def map_again(visit):
 
 def map_with_story(visit):
     """The first page of the app with dark letters over its status bar is the one of Boro, and to open him stops the
-    story of the place in front. It starts again by itself when the visitor walks away from the park and comes back."""
+    story of the place in front. It starts again by itself: some seconds later, or when the visitor walks away from
+    the park and comes back. It lasts about two minutes and cannot be repeated, so the best map goes first."""
     visit.back_to_map()
     visit.open_chat()
     time.sleep(6)
     visit.back_to_map()
-    for _ in range(2):
-        visit.stand(*AWAY)
-        time.sleep(20)
-        visit.stand(*PARK)
-        if visit.find('Pausar audio guía', 60):
-            break
-    else:
-        raise RuntimeError('The story does not start again')
-    visit.press('Centrar en mi ubicación', wait=8)
-    for number in (0, 1, 2):
-        if number:
-            visit.zoom()
-            time.sleep(8)  # the streets arrive later than the places
-        if paused := visit.find('Oír audio guía', 0):
-            visit.phone.tap(paused)
-            time.sleep(4)
-        visit.burst(f'mapa-con-historia-{number}', 18, .3)
+    if not visit.find('Pausar audio guía', 25):
+        for _ in range(2):
+            visit.stand(*AWAY)
+            time.sleep(20)
+            visit.stand(*PARK)
+            if visit.find('Pausar audio guía', 60):
+                break
+        else:
+            raise RuntimeError('The story does not start again')
+    visit.press('Centrar en mi ubicación', wait=6)
+    for number in (1, 2):
+        visit.zoom()
+        time.sleep(8)  # the streets arrive later than the places
+        visit.burst(f'mapa-con-historia-{number}', 18 if number == 1 else 12, .3)
 
 
 def menu(visit):
     visit.back_to_map()
     visit.press('Menú', wait=3)
-    visit.burst('menu', 8, .5)
+    visit.burst('menu', 14, .3)
     visit.press('Cerrar', exact=True)
 
 

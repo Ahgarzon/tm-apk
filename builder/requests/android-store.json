@@ -1,10 +1,9 @@
 {
-  "note": "Places opened twice, so that their covers are whole, and light bars on every page of the phone.",
+  "note": "The map with the story of the park playing, from a little farther, and the menu with the whole logo.",
   "apk_run": "51315661779",
   "questions": false,
   "visits": [
-    {"device": "telefono", "part": "lugares", "steps": ["torre", "humilladero", "ermita", "ciudades", "mi-plan", "descargar", "pasaporte"]},
-    {"device": "telefono", "part": "semana", "steps": ["viernes", "pasos-viernes", "junta", "panel", "categorias", "recorrido-viernes"]},
-    {"device": "tableta", "part": "lugares", "steps": ["torre", "ermita", "descargar"]}
+    {"device": "telefono", "part": "mapa", "steps": ["mapa-con-historia", "menu"]},
+    {"device": "tableta", "part": "mapa", "steps": ["mapa-con-historia", "menu"]}
   ]
 }
