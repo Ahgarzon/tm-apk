@@ -36,7 +36,8 @@ STATUS_BAR = (  # 9:41, everything full and nothing pending
     'settings put system time_12_24 12', 'settings put global sysui_demo_allowed 1',
     'cmd statusbar send-disable-flag notification-icons notification-peek',
     *('am broadcast -a com.android.systemui.demo -e command '+words for words in (
-        'enter', 'clock -e hhmm 0941', 'battery -e level 100 -e plugged false',
+        'exit', 'enter',  # out and in again: a WiFi that connects during the demo leaves a second sign
+        'clock -e hhmm 0941', 'battery -e level 100 -e plugged false',
         'network -e wifi show -e level 4 -e fully true', 'network -e mobile show -e datatype none -e level 4 -e fully true',
         'network -e airplane hide', 'notifications -e visible false',
         'status -e volume hide -e bluetooth hide -e location hide -e alarm hide -e sync hide -e tty hide -e eri hide '
