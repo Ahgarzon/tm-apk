@@ -379,7 +379,8 @@ def ask_guide(visit):
     if not button:
         raise RuntimeError('There is no button to send')
     if not visit.plan['question']:
-        visit.told('responde', None, 'sin pregunta en esta prueba')
+        for check in ('responde', 'habla'):  # one that nobody tells counts as missing, and the run could never pass
+            visit.told(check, None, 'sin pregunta en esta prueba')
         return
     mark, clock = visit.sound.mark() if visit.sound else 0, phone.shell("date '+%m-%d %H:%M:%S.000'")
     phone.tap(button)

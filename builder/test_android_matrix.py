@@ -310,6 +310,15 @@ class Checks(unittest.TestCase):
             self.assertEqual(sorted(file.name for file in (Path(folder) / 'antes').iterdir()),
                              ['01-mapa.png', 'phone.log', 'threads-0.txt', 'threads-1.txt'])
 
+    def test_a_run_without_a_question_can_pass(self):
+        with FakePhone(CHAT) as phone, patch.object(driver, 'write'):
+            visit = driver.Visit(phone, 'x', {'question': 'Que visitar'}, {'guide': 'Boro', 'question': False})
+            visit.picture = lambda _: None
+            driver.ask_guide(visit)
+        checks = {**{name: {'good': True} for name in matrix.COLUMNS if name not in ('responde', 'habla')}, **visit.result['checks']}
+        self.assertEqual(matrix.verdict({'checks': checks}), [])
+        self.assertNotIn('Enviar', phone.touched)
+
     def test_a_freeze_that_android_is_still_writing_down_counts(self):
         # Android 14: the log was read while Android was taking the threads of the app, before the line that says so.
         with tempfile.TemporaryDirectory() as folder, patch.object(driver.b, 'LOG', Path(folder)), FakePhone([]) as phone:
