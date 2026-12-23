@@ -1,0 +1,344 @@
+// A walk through the whole app with Boro, on an iPhone or iPad simulator: the
+// real screens and plugins, and an assistant that lives inside the phone.
+//
+// It is an app, not a unit test. builder/ios_simulators.py puts it in the
+// integration_test folder of the app, compiles it, takes the pictures from
+// outside and reads `Documents/walk/report.json`. It also walks through an app
+// that still has Jarvis; the stops that only Boro has are left out.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mapa_turistico/main.dart' show MyApp;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'device_kit.dart';
+
+Finder _named(String type) => find.byWidgetPredicate((w) => '${w.runtimeType}' == type);
+
+Future<void> main() async {
+  await runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+    final shown = FlutterError.onError;
+    FlutterError.onError = (details) {
+      Walk.failed(details.exceptionAsString(), details.stack, '${details.library}: ${details.context}');
+      shown?.call(details);
+    };
+    WidgetsBinding.instance.platformDispatcher.onError = (error, stack) {
+      Walk.failed(error, stack, 'platform');
+      return true;
+    };
+    final walk = await Walk.start(), store = await SharedPreferences.getInstance();
+    await store.clear();
+    await store.setBool('privacidad_aceptada', true);
+    await store.setString('idioma_audio', 'es');
+    runApp(const MyApp());
+    await _Tour(walk, store).run();
+    await walk.finish();
+  }, (error, stack) => Walk.failed(error, stack, 'zone'),
+      zoneSpecification: ZoneSpecification(print: (self, parent, zone, line) {
+        Walk.log.add('${DateTime.now().toIso8601String().substring(11, 23)} $line');
+        parent.print(zone, line);
+      }));
+}
+
+class _Tour {
+  _Tour(this.walk, this.store);
+  final Walk walk;
+  final SharedPreferences store;
+
+  PretendService get service => walk.service;
+
+  late final bool _boro = walk.seen(_named('BoroMapButton'));
+
+  /// The conversation is on the screen.
+  bool get _chatting => walk.seen(find.byTooltip(RegExp(r'^(Enviar|Send|Envoyer)$')));
+
+  bool get _speaking => _boro
+      ? walk.boro?.talking == true
+      : walk.seen(find.textContaining(RegExp('está hablando|is speaking')));
+
+  Future<void> _open() async {
+    if (_chatting) return;
+    await _toMap();
+    // The face on the map the first time; the toolbar is the other way in.
+    await walk.tap(_boro ? _named('_Portrait') : _named('TourmapsWakeAccess'));
+    await walk.until('the conversation opens', () => _chatting);
+  }
+
+  Future<void> _toMap() async {
+    for (var i = 0; i < 5; i++) {
+      final navigator = walk.tester.state<NavigatorState>(find.byType(Navigator).first);
+      if (!navigator.canPop()) return;
+      navigator.pop();
+      await walk.pause(.7);
+    }
+  }
+
+  Future<void> _write(String question) async {
+    await walk.tap(find.byType(TextField));
+    await walk.pause(1.2);
+    walk.tester.state<EditableTextState>(find.byType(EditableText).last).userUpdateTextEditingValue(
+        TextEditingValue(text: question, selection: TextSelection.collapsed(offset: question.length)),
+        SelectionChangedCause.keyboard);
+    await walk.pause(.3);
+  }
+
+  Future<void> _ask(String question) async {
+    await _open();
+    await _write(question);
+    await walk.tap(find.byTooltip(RegExp(r'^(Enviar|Send|Envoyer)$')));
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  /// Quiet and ready for another question.
+  Future<void> _quiet() async {
+    if (_speaking) {
+      await walk.tap(_boro ? find.byKey(const Key('boro_status')) : find.byKey(const Key('jarvis_voice_banner')));
+    }
+    await walk.until('he is quiet', () => !_speaking);
+    await walk.pause(.5);
+  }
+
+  Future<void> run() async {
+    await walk.step('map', () async {
+      await walk.until('the places arrive', () => service.asked.keys.any((k) => k.endsWith('lugares 200')),
+          seconds: 60);
+      await walk.until('the assistant can be called',
+          () => walk.seen(_named('TourmapsWakeAccess')), seconds: 30);
+      await walk.pause(6); // Apple draws the streets
+      walk.note('boro', _boro);
+      await walk.picture('map');
+    });
+    await walk.step('greeting', () async {
+      await _open();
+      if (_boro) await walk.until('his pictures open', () => walk.boro != null);
+      await walk.pause(1.3);
+      await walk.picture('greeting');
+      await walk.pause(3.5);
+      await walk.picture('ready');
+    });
+    if (_boro) await walk.step('listening', _listening);
+    await walk.step('thinking', () async {
+      service.thinking = const Duration(milliseconds: 6500);
+      await _ask('¿Qué me recomiendas para empezar?');
+      await walk.pause(1.8);
+      await walk.picture('thinking');
+      // From here on he says, with the phone's voice, that he is looking for it.
+      await walk.pause(1.8);
+      await walk.picture('one-moment');
+    });
+    await walk.step('own-voice', () async {
+      await walk.until('the answer arrives', () => walk.seen(find.textContaining('Empieza por el Parque Caldas')));
+      service.thinking = const Duration(milliseconds: 900);
+      await walk.listen('own-voice', () => _speaking);
+      walk.note('served', service.voices.length);
+      await _quiet();
+      await walk.picture('answered');
+      if (_boro && service.voices.isEmpty) throw StateError('he never asked for his own voice');
+    });
+    await walk.step('phone-voice', () async {
+      service.voice = false;
+      await _ask('¿Cómo es la Torre del Reloj?');
+      await walk.listen('phone-voice', () => _speaking);
+      await _quiet();
+      await walk.picture('photos');
+    });
+    await walk.step('walk', _walk);
+    await walk.step('long-answer', _long);
+    await walk.step('keyboard', () async {
+      await _quiet();
+      await _write('¿Dónde puedo comer empanadas de pipián cerca del Parque Caldas?');
+      await walk.pause(1);
+      final keyboard = walk.scene()['keyboard'];
+      walk.note('keyboard', keyboard);
+      await walk.picture('keyboard');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await walk.pause(.8);
+      if (keyboard == 0) throw StateError('the keyboard did not open');
+    });
+    await walk.step('sideways', _sideways);
+    await walk.step('no-network', () async {
+      service
+        ..online = false
+        ..voice = true;
+      await _ask('¿Qué museos hay?');
+      await walk.until('he says it', () => walk.seen(find.textContaining('Revisa tu internet')), seconds: 25);
+      await walk.pause(1.5);
+      await walk.picture('no-network');
+      await _quiet();
+      service.online = true;
+      await _ask('¿Y ahora qué me recomiendas?');
+      await walk.until('he answers again', () => _speaking, seconds: 25);
+      await walk.picture('network-back');
+      await _quiet();
+    });
+    await walk.step('large-letters', () async {
+      if (!await walk.outside.ask('letters', 'extra-extra-extra-large')) return walk.note('letters', 'not changed');
+      await walk.pause(1.5);
+      await walk.picture('large-letters-chat');
+      await _toMap();
+      await walk.pause(1.5);
+      await walk.picture('large-letters-map');
+      await walk.outside.ask('letters', 'large');
+      await walk.pause(1);
+    });
+    if (_boro) await walk.step('called', _called);
+    if (_boro) await walk.step('about', () async {
+      await _open();
+      await walk.tap(find.byIcon(Icons.more_horiz_rounded));
+      await walk.pause(.6);
+      await walk.picture('options');
+      await walk.tap(find.text('Acerca de Boro'));
+      await walk.pause(.8);
+      await walk.picture('about');
+      await walk.tap(find.text('Entendido'));
+    });
+    for (final (language, question) in [('en', 'What should I see first?'), ('fr', 'Que voir en premier ?')]) {
+      await walk.step('language-$language', () async {
+        await _toMap();
+        await store.setString('idioma_audio', language);
+        service.voice = false;
+        await _open();
+        await walk.pause(1.5);
+        await walk.picture('greeting-$language');
+        await _ask(question);
+        await walk.listen('voice-$language', () => _speaking, seconds: 6);
+        await _quiet();
+      });
+    }
+    await walk.step('end', () async {
+      await store.setString('idioma_audio', 'es');
+      await _toMap();
+      await walk.pause(2);
+      await walk.picture('end');
+    });
+  }
+
+  Future<void> _listening() async {
+    // The upper part of the screen is Boro; touching him is talking to him.
+    final boro = walk.tester.getRect(_named('BoroCharacter').last);
+    await walk.tester.tapAt(Offset(boro.center.dx, boro.top + boro.height * .62));
+    await walk.pause(2.2);
+    walk.note('real ear', walk.scene()['status']);
+    await walk.picture('listening');
+    // A simulator hears nothing. What follows is what the phone would tell.
+    hearsStatus('listening');
+    await walk.pause(.6);
+    await walk.picture('listening-pretended');
+    hearsWords('llévame al parque');
+    await walk.pause(1);
+    walk.note('hears', walk.scene()['status']);
+    await walk.picture('hearing');
+    hearsWords('');
+  }
+
+  Future<void> _walk() async {
+    service.voice = true;
+    await _ask('Llévame al Puente del Humilladero');
+    await walk.until('the walk opens', () => walk.seen(find.text('Tu ruta en TourMaps')), seconds: 60);
+    await walk.pause(5);
+    await walk.picture('walk');
+    await walk.tap(find.byType(BackButton));
+    await walk.until('the conversation is back', () => _chatting);
+    await walk.pause(1);
+    await walk.picture('walk-in-chat');
+    await _quiet();
+  }
+
+  Future<void> _long() async {
+    service.voice = true;
+    await _ask('Cuéntame la historia de la ciudad');
+    await walk.until('the answer arrives', () => walk.seen(find.textContaining('Popayán nació en 1537')), seconds: 25);
+    await walk.until('he speaks', () => _speaking, seconds: 25);
+    await walk.pause(1);
+    await walk.picture('long-answer');
+    // Pulls the sheet up to read, while he goes on speaking.
+    final middle = walk.tester.getCenter(find.byType(_boro ? CustomScrollView : ListView).first);
+    await walk.tester.timedDragFrom(middle, const Offset(0, -220), const Duration(milliseconds: 500));
+    await walk.pause(1);
+    await walk.picture('reading');
+    await walk.tester.timedDragFrom(middle, const Offset(0, -260), const Duration(milliseconds: 500));
+    await walk.pause(1);
+    await walk.picture('reading-more');
+    walk.note('still speaking', _speaking);
+    final left = await walk.outside.ask('leave');
+    walk.note('left', left);
+    await walk.pause(1.2);
+    await walk.picture('back');
+    walk.note('speaking after coming back', _speaking);
+    if (_boro && walk.boro == null) throw StateError('he is not there after coming back');
+    await _quiet();
+  }
+
+  Future<void> _sideways() async {
+    bool wide() => (walk.scene()['size'] as List).cast<int>().reduce((a, b) => a - b) > 0;
+    Future<bool> turn(List<DeviceOrientation> how, bool Function() done) async {
+      await SystemChrome.setPreferredOrientations(how);
+      try {
+        await walk.until('it turns', done, seconds: 5);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // An iPad only turns with the hand: somebody outside has to do it.
+    final was = wide();
+    var turned = await turn(const [DeviceOrientation.landscapeLeft], () => wide() != was);
+    final byHand = !turned;
+    if (byHand) {
+      await SystemChrome.setPreferredOrientations(const []);
+      turned = await walk.outside.ask('rotate');
+      await walk.pause(2);
+      turned = wide() != was;
+    }
+    walk.note('turned', turned ? (byHand ? 'by hand' : 'by the app') : 'no');
+    if (!turned) throw StateError('it did not turn');
+    await walk.pause(1.5);
+    await walk.picture('sideways');
+    await _write('¿Qué hay cerca?');
+    await walk.pause(1);
+    await walk.picture('sideways-keyboard');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await walk.pause(.6);
+    service.voice = true;
+    await _ask('¿Qué me recomiendas para empezar?');
+    await walk.until('he speaks', () => _speaking, seconds: 25);
+    await walk.pause(1);
+    await walk.picture('sideways-speaking');
+    await _quiet();
+    await _toMap();
+    await walk.pause(3);
+    await walk.picture('sideways-map');
+    if (byHand) {
+      await walk.outside.ask('rotate-back');
+    } else {
+      await turn(const [DeviceOrientation.portraitUp], () => wide() == was);
+      await SystemChrome.setPreferredOrientations(const []);
+    }
+    await walk.pause(1.5);
+    await _open();
+  }
+
+  /// His name is enough, on the map and on any other screen.
+  Future<void> _called() async {
+    await _toMap();
+    await walk.pause(1);
+    hearsName('Boro');
+    await walk.until('he answers on the map', () => _chatting, seconds: 10);
+    await walk.pause(1.5);
+    await walk.picture('called-on-the-map');
+    await _toMap();
+    await walk.pause(1);
+    await walk.tap(_named('TourmapsRouteBanner'));
+    await walk.pause(2);
+    await walk.picture('another-screen');
+    hearsName('Boro, ¿qué me recomiendas para empezar?');
+    await walk.until('he answers on another screen', () => _chatting, seconds: 10);
+    await walk.until('he speaks', () => _speaking, seconds: 25);
+    await walk.picture('called-on-another-screen');
+    await _quiet();
+  }
+}
