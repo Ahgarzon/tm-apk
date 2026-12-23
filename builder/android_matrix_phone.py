@@ -45,7 +45,6 @@ def create(device, env):
     manager = sdk / 'cmdline-tools/latest/bin'
     b.run('emulator-sdk', [manager / 'sdkmanager', 'emulator', 'platform-tools', 'platforms;android-36',
                            'build-tools;36.0.0', image], env=env)
-    b.run('ephemeral-kvm-permission', ['sudo', '-n', 'chmod', 'a+rw', '/dev/kvm'])
     home = b.ROOT / 'avd'
     home.mkdir(mode=0o700, exist_ok=True)
     env = {**env, 'ANDROID_AVD_HOME': str(home)}
@@ -67,20 +66,14 @@ def start_sound(env):
     try:
         b.run('sound-packages', ['sudo', '-n', 'apt-get', 'update'], timeout=180)
         b.run('sound-packages', ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends',
-                                 'pulseaudio', 'pulseaudio-utils', 'libpulse-dev', 'libasound2-plugins'], timeout=180)
+                                 'pulseaudio', 'pulseaudio-utils'], timeout=180)
         b.run('sound-server', ['pulseaudio', '--start', '--exit-idle-time=-1', '--log-level=debug',
                                f"--log-target=newfile:{b.LOG / 'sound-server-debug.log'}"], env=env, timeout=30)
         for cable in ('visitor', 'speaker'):
             b.run('sound-cable', ['pactl', 'load-module', 'module-null-sink', 'sink_name='+cable], env=env, timeout=30)
         b.run('sound-default', ['pactl', 'set-default-sink', 'speaker'], env=env, timeout=30)
         b.run('sound-default', ['pactl', 'set-default-source', 'visitor.monitor'], env=env, timeout=30)
-        (Path.home() / '.asoundrc').write_text('pcm.!default { type pulse }\nctl.!default { type pulse }\n')
-        b.run('sound-trial', ['bash', '-c', 'cd "$ANDROID_HOME/emulator"; ls -R lib64 | grep -i "pulse\\|asound"; '
-              'find . -name "qemu-system-x86_64*"; for f in $(find . -name "qemu-system-x86_64-headless" -o -name "libandroid-emu*.so"); do '
-              'echo "== $f"; strings -n 5 $f | grep -i "pulse\\|asound\\|QEMU_PA\\|QEMU_AUDIO\\|pa_context\\|pa_threaded" | sort -u | head -70; done; '
-              'echo "runtime=$XDG_RUNTIME_DIR"; ls -la "$XDG_RUNTIME_DIR/pulse"; pactl info; '
-              'sudo apt-get install -y linux-modules-extra-$(uname -r) alsa-utils | tail -3; '
-              'sudo modprobe snd-aloop && sudo chmod a+rw /dev/snd/*; cat /proc/asound/cards; aplay -l; true'], env=env, timeout=170)
+        b.run('sound-cable', ['pactl', 'load-module', 'module-native-protocol-tcp', 'auth-ip-acl=127.0.0.1', 'port=4713'], env=env, timeout=30)
         return True
     except RuntimeError:
         print('Matrix: this runner has no sound; listening and speaking are not measured here.', flush=True)
@@ -91,8 +84,11 @@ def turn_on(device, env, sound):
     """The emulator, its adb and whether it is really connected to the cables: one without them blocks the
     app that listens. It only says in its own log that it could not."""
     adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
-    loop = {'QEMU_ALSA_DAC_DEV': 'plughw:Loopback,0,0', 'QEMU_ALSA_ADC_DEV': 'plughw:Loopback,0,1'}
-    for number, (driver, extra) in enumerate((*((('pa', {}), ('alsa', {}), ('alsa', loop)) if sound else ()), (None, {}))):
+    # Installing packages takes this permission away again, so it goes right before the emulator.
+    b.run('ephemeral-kvm-permission', ['sudo', '-n', 'chmod', 'a+rw', '/dev/kvm'])
+    socket = 'unix:'+env.get('XDG_RUNTIME_DIR', '')+'/pulse/native'
+    ways = (('pa', {}), ('pa', {'PULSE_SERVER': socket, 'QEMU_PA_SERVER': socket}), ('pa', {'PULSE_SERVER': 'tcp:127.0.0.1:4713', 'QEMU_PA_SERVER': 'tcp:127.0.0.1:4713'}))
+    for number, (driver, extra) in enumerate((*(ways if sound else ()), (None, {}))):
         log = b.LOG / f'emulator-{number}-{driver}.log'
         emulator = subprocess.Popen(
             [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-no-window',
@@ -112,7 +108,8 @@ def turn_on(device, env, sound):
         with contextlib.suppress(Exception):
             b.run('sound-trial', ['bash', '-c', f'echo "== way {number}"; pactl list clients; pactl list short; '
                   'P=$(pgrep -f qemu-system | head -1); grep -i "pulse\\|asound" /proc/$P/maps | awk \'{print $6}\' | sort -u; '
-                  'for t in /proc/$P/task/*; do echo "$(cat $t/comm) $(sudo cat $t/wchan)"; done | sort | uniq -c'], env=env, timeout=30)
+                  'for t in /proc/$P/task/*; do echo "$(cat $t/comm) $(sudo cat $t/wchan)"; done | sort | uniq -c; '
+                  'ls -la /tmp/pulse*; tail -c 20000 /tmp/pulseverbose.log'], env=env, timeout=30)
         turn_off(emulator, adb, env)
     wait_until_booted(adb, env, emulator, timeout=480)
     return emulator, adb, bool(driver)
