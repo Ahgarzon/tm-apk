@@ -398,7 +398,7 @@ def back_to_spanish(visit):
 def place(short):
     words, name = PLACES[short]
 
-    def screen(visit):
+    def open_page(visit):
         from native_qa import PACKAGE
         phone = visit.phone
         visit.back_to_map()
@@ -422,7 +422,12 @@ def place(short):
         phone.tap(found)
         if not visit.find('IR AHORA', 30) or not visit.find(name, 10):
             raise RuntimeError('The page did not open')
-        time.sleep(35)  # its photographs, before its story keeps the phone busy
+
+    def screen(visit):
+        phone = visit.phone
+        for wait in (25, 25):  # the first time the cover is read before it is whole, and stays empty
+            open_page(visit)
+            time.sleep(wait)
         visit.burst(f'lugar-{short}', 2, 3)
         if play := visit.find('Reproducir', 4):
             phone.tap(play)
@@ -441,11 +446,9 @@ def place(short):
 def cities(visit):
     visit.back_to_map()
     visit.press('Ciudades', wait=25)
-    visit.burst('ciudades-arriba', 5, 3)  # its cover changes
-    for number in range(1, 7):
-        visit.drag(.5, .8, .5, .5)
-        time.sleep(15)
-        visit.burst(f'ciudades-{number}', 2)
+    visit.burst('ciudades-arriba', 8, 2)  # its cover changes
+    visit.drag(.5, .8, .5, .68)  # further down there are cities without a photograph
+    visit.burst('ciudades-1', 3)
 
 
 def popayan(visit):
@@ -478,10 +481,11 @@ def download(visit):
     visit.back_to_map()
     visit.press('Descargar', wait=9)
     visit.burst('descargar', 2)
-    visit.press('AHORA NO', wait=5)
-    visit.burst('descargar-pagina', 2)
-    visit.press('DESCARGAR MAPAS OFFLINE DE OTRAS CIUDADES', wait=15)
+    visit.press('DESCARGAR', wait=12, exact=True)  # it only opens the list of cities
     visit.burst('descargar-ciudades', 3, 4)
+    visit.phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    time.sleep(4)
+    visit.burst('descargar-pagina', 2)
 
 
 def transport(visit):
@@ -729,7 +733,8 @@ def visit():
             print('Store pictures: on the map.', flush=True)
             with shown.step('mapa-vivo'):
                 shown.alive()
-                shown.press('Ciudades', wait=4)  # until another page is seen, Android 14 darkens the status bar
+                shown.open_chat()  # his page leaves the bars of the phone light, with dark letters
+                time.sleep(6)
                 shown.back_to_map()
             for step in wanted:
                 if time.monotonic()-shown.begun > 27*60:  # what is ready has to arrive
