@@ -1,11 +1,9 @@
 {
-  "note": "Third set, without questions: the places, the cities and Semana Santa.",
+  "note": "The route of Semana Santa without the other places over it.",
   "apk_run": "51315661779",
   "questions": false,
   "visits": [
-    {"device": "telefono", "part": "lugares", "steps": ["torre", "humilladero", "ermita", "ciudades", "mi-plan", "descargar", "pasaporte"]},
-    {"device": "telefono", "part": "semana", "steps": ["recorrido-viernes", "viernes", "pasos-viernes", "junta", "panel", "categorias", "jueves"]},
-    {"device": "tableta", "part": "lugares", "steps": ["torre", "humilladero", "ermita", "ciudades", "mi-plan", "descargar", "pasaporte"]},
-    {"device": "tableta", "part": "semana", "steps": ["recorrido-viernes", "viernes", "pasos-viernes", "junta", "panel", "categorias", "jueves"]}
+    {"device": "telefono", "part": "semana", "steps": ["recorrido-y-semana-santa", "recorrido-e-iglesias"]},
+    {"device": "tableta", "part": "semana", "steps": ["recorrido-y-semana-santa", "recorrido-e-iglesias"]}
   ]
 }

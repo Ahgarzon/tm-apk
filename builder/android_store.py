@@ -588,6 +588,34 @@ def procession(short):
     return screen
 
 
+def clean_route(category):
+    """With a category chosen before, its places are the only ones over the route."""
+    short = category.lower().replace(' ', '-')
+
+    def screen(visit):
+        visit.back_to_map()
+        visit.open_chat()  # after the first chat the map no longer explains who Boro is
+        time.sleep(4)
+        visit.back_to_map()
+        visit.quiet()
+        visit.press(category, wait=8, exact=True)
+        visit.press('Cerrar' if category == 'Semana Santa' else 'Cerrar '+category, exact=True)
+        open_day(visit, 'viernes')
+        visit.phone.tap(visit.reach('Ver recorrido de 2026'))
+        time.sleep(8)
+        visit.phone.tap(visit.reach('Mostrar este recorrido en el mapa principal'))
+        time.sleep(12)
+        visit.drawn(60)
+        visit.quiet()
+        visit.burst(f'recorrido-y-{short}', 16, .3)
+        visit.zoom()
+        time.sleep(8)
+        visit.burst(f'recorrido-y-{short}-lejos', 16, .3)
+        visit.press('Quitar recorrido de referencia')
+        visit.press('Todos', exact=True)
+    return screen
+
+
 def holy_week_panel(visit):
     visit.back_to_map()
     visit.quiet()
@@ -612,7 +640,8 @@ PARTS = {
              'ruta-con-nombres': named_walk, 'ruta-con-nombres-en-el-mapa': walk_on_map},
     'semana': {'recorrido-viernes': procession('viernes'), 'viernes': day('viernes'), 'pasos-viernes': steps_of('viernes'),
                'junta': junta, 'panel': holy_week_panel, 'categorias': categories, 'procesiones': live,
-               'jueves': day('jueves'), 'recorrido-jueves': procession('jueves')},
+               'jueves': day('jueves'), 'recorrido-jueves': procession('jueves'),
+               'recorrido-y-semana-santa': clean_route('Semana Santa'), 'recorrido-e-iglesias': clean_route('Iglesias')},
 }
 
 
