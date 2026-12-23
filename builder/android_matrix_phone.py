@@ -333,24 +333,24 @@ def ask_guide(visit):
     problem = PROBLEM.search(said)
     visit.told('responde', not problem, f'{seconds} s' if not problem else 'aviso: '+said[:120])
     heard = visit.sound.loud_since(mark) if visit.sound else 0
+    if heard:  # his voice, for whoever has the key of the private log: 16 kHz, one channel, 16 bits
+        (b.LOG / 'voz.raw').write_bytes(visit.sound.file.read_bytes()[mark:])
     visit.told('habla', bool(speaking) and (heard > 1 or not visit.sound) or (None if problem else False),
                f'{heard} s de sonido' if visit.sound else 'sin medir el sonido')
 
 
-def listens(visit, seconds):
-    return visit.phone.until(lambda nodes: any(word in node.label for node in on_map(nodes, visit.guide)[1]
-                                               for word in LISTENING), seconds)
-
-
-def close_audio_guide(visit):
-    """The app does not listen while it tells the story of the place in front. Its cross has no name."""
-    nodes = visit.phone.look()
-    title = next((node for node in nodes if node.label.startswith('AUDIO GUÍA')), None)
-    row = [node for node in nodes if title and node.package == PACKAGE and node.touch and not node.label
-           and title.box[0] < node.box[0] and node.box[1] < title.box[3] and title.box[1] < node.box[3]]
-    if row:
-        visit.phone.tap(max(row, key=lambda node: node.x))
-    return bool(row)
+def listens(visit):
+    """The bar says that he hears. The app does not listen while it tells the story of the place in front."""
+    def ready(nodes):
+        return any(word in node.label for node in on_map(nodes, visit.guide)[1] for word in LISTENING)
+    if visit.phone.until(ready, 20):
+        return True
+    story = next((node for node in visit.phone.look() if node.label == 'Cerrar audio guía'), None)
+    if story:
+        visit.phone.tap(story)
+        if 'solo escuchó al cerrar la audioguía' not in visit.result['asides']:
+            visit.result['asides'].append('solo escuchó al cerrar la audioguía')
+    return bool(visit.phone.until(ready, 45))
 
 
 def answers_to_his_name(visit, check):
@@ -363,8 +363,10 @@ def answers_to_his_name(visit, check):
             visit.picture(check)
             return visit.told(check, True, f'a la {number}.ª vez')
     print('Matrix: seconds that the phone took to hear each voice: '+', '.join(took), flush=True)
-    if 'pcm_readi failed' in visit.phone.shell('logcat -d -b main -t 3000') or not any(re.match(r'\d', word) for word in took):
-        return visit.told(check, None, 'el micrófono de este emulador falla solo')
+    # A busy emulator puts silence into the middle of what it hears, from Android 13 on, and the newest ones fail.
+    broken = visit.phone.shell('logcat -d -b main -t 3000').count('pcm_readi ')
+    if broken > 20 or not any(re.match(r'\d', word) for word in took):
+        return visit.told(check, None, 'el micrófono de este emulador corta la voz')
     return visit.told(check, missed, 'no respondió')
 
 
@@ -376,9 +378,7 @@ def call_by_name(visit):
         return
     with visit.step('oye-boro'):
         visit.back_to_map()
-        if not listens(visit, 20) and close_audio_guide(visit):
-            visit.result['asides'].append('solo escuchó al cerrar la audioguía')
-        if not listens(visit, 60):
+        if not listens(visit):
             raise RuntimeError('He never got to listen')
         answers_to_his_name(visit, 'oye-boro')
     with visit.step('en-otra-pantalla'):
@@ -426,7 +426,7 @@ def first_visit(visit, apk):
     width, height = [round(device[side]*device['density']/160) for side in ('width', 'height')]
     with visit.step('en-el-mapa'):
         time.sleep(5)
-        nodes = phone.look()
+        nodes = phone.until(lambda nodes: visit.map(nodes) and nodes, 20) or []
         visit.picture('mapa')
         portrait, bar = on_map(nodes, visit.guide)
         small = height < 600  # there he gives his place on the map to the other buttons
@@ -440,7 +440,7 @@ def first_visit(visit, apk):
         if not device['accept'] or visit.guide != 'Boro':
             visit.told('escucha-al-instalar', None, 'sin micrófono en esta prueba')
         else:  # the bar says so, before anybody opens the chat
-            visit.told('escucha-al-instalar', bool(listens(visit, 40)) and ('chat-closed' not in visit.result['met'] or None))
+            visit.told('escucha-al-instalar', listens(visit) and ('chat-closed' not in visit.result.get('met', ()) or None))
             visit.picture('escucha-al-instalar')
     with visit.step('abre-el-chat'):
         visit.open_chat()

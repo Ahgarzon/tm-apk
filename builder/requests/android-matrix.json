@@ -1,6 +1,5 @@
 {
-  "apk_run": "51273079697",
+  "source_commit": "0978899b90cfe98114bbd92645e9fc0b02264c44",
   "guide": "Boro",
-  "question": false,
-  "devices": "android-7-pequeno,android-8-2gb,android-13-oscuro,android-14-grande-frances,android-16-normal"
+  "question": true
 }
