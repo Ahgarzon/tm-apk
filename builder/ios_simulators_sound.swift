@@ -29,7 +29,8 @@ final class Ear: NSObject, SCStreamOutput {
     try? sample.withAudioBufferList { list, _ in
       guard let data = list.first?.mData, let bytes = list.first?.mDataByteSize else { return }
       let heard = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(bytes) / 4)
-      let samples = heard.map { Int16(max(-1, min(1, $0)) * 32767) }
+      // The first sounds of a Mac that has just started may not be numbers.
+      let samples = heard.map { $0.isFinite ? Int16(max(-1, min(1, $0)) * 32767) : 0 }
       // At its own place: a gap in what arrives is a silence, not a shorter recording.
       try file.seek(toOffset: UInt64(max(0, ((at - first!) * 16000).rounded())) * 2)
       try samples.withUnsafeBytes { try file.write(contentsOf: $0) }

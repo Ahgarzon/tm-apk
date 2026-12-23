@@ -133,11 +133,12 @@ class _Tour {
       // From here on he says, with the phone's voice, that he is looking for it.
       await walk.pause(1.8);
       await walk.picture('one-moment');
-    });
-    await walk.step('own-voice', () async {
       await walk.until('the answer arrives', () => walk.seen(find.textContaining('Empieza por el Parque Caldas')));
       service.thinking = const Duration(milliseconds: 900);
-      await walk.listen('own-voice', () => _speaking);
+      await _quiet();
+    });
+    await walk.step('own-voice', () async {
+      await walk.listen('own-voice', () => _speaking, () => _ask('¿Y después?'));
       walk.note('served', service.voices.length);
       await _quiet();
       await walk.picture('answered');
@@ -145,8 +146,7 @@ class _Tour {
     });
     await walk.step('phone-voice', () async {
       service.voice = false;
-      await _ask('¿Cómo es la Torre del Reloj?');
-      await walk.listen('phone-voice', () => _speaking);
+      await walk.listen('phone-voice', () => _speaking, () => _ask('¿Cómo es la Torre del Reloj?'));
       await _quiet();
       await walk.picture('photos');
     });
@@ -178,6 +178,10 @@ class _Tour {
       await walk.until('he gives the number to call', () => walk.seen(number), seconds: 25);
       await walk.pause(1.5);
       await walk.picture('emergency');
+      if (_boro) {
+        await walk.until('there is a button to call',
+            () => walk.seen(find.textContaining(RegExp('Llamar al 1(23|12)'))), seconds: 3);
+      }
       await _quiet();
       service.online = true;
       await _ask('¿Y ahora qué me recomiendas?');
@@ -214,8 +218,7 @@ class _Tour {
         await _open();
         await walk.pause(1.5);
         await walk.picture('greeting-$language');
-        await _ask(question);
-        await walk.listen('voice-$language', () => _speaking, seconds: 6);
+        await walk.listen('voice-$language', () => _speaking, () => _ask(question), seconds: 6);
         await _quiet();
       });
     }
@@ -360,8 +363,8 @@ class _Tour {
     if (byHand) {
       await walk.outside.ask('rotate-back');
     } else {
+      // And it stays so: nobody holds this phone, and free to choose it lies down.
       await turn(const [DeviceOrientation.portraitUp], () => wide() == was);
-      await SystemChrome.setPreferredOrientations(const []);
     }
     await walk.pause(1.5);
     await _open();
@@ -380,11 +383,21 @@ class _Tour {
     await walk.tap(_named('TourmapsRouteBanner'));
     await walk.pause(2);
     await walk.picture('another-screen');
-    // The phone often writes another word for his name.
-    hearsName('Oro, ¿qué me recomiendas para empezar?');
+    // «Oro», «toro»… are already «Boro» here: ios/Runner/TourmapsLocalVoice.swift
+    // changes them, and its own test proves it.
+    hearsName('Boro, ¿qué me recomiendas para empezar?');
     await walk.until('he answers on another screen', () => _chatting, seconds: 10);
     await walk.until('he speaks', () => _speaking, seconds: 25);
     await walk.picture('called-on-another-screen');
     await _quiet();
+    for (final (index, screen) in const ['Ciudades', 'Pasaporte'].indexed) {
+      await _toMap();
+      await walk.tap(find.text(screen));
+      await walk.pause(2);
+      await walk.picture('screen-${index + 1}');
+      hearsName('Boro');
+      await walk.until('he answers on $screen', () => _chatting, seconds: 10);
+      await walk.pause(1);
+    }
   }
 }

@@ -346,27 +346,35 @@ class Walk {
     return found.isEmpty ? null : ((found.last as StatefulElement).state as dynamic).engine;
   }
 
-  /// Follows his mouth from the first sound until he stops or [seconds] pass.
-  Future<void> listen(String name, bool Function() speaking, {double seconds = 12}) async {
-    final served = service.voices.length, waited = Stopwatch()..start();
-    await until('he starts to speak', speaking, seconds: 25);
-    note('silence', waited.elapsedMilliseconds / 1000);
+  /// Asks him something and follows his mouth from the first sound until he
+  /// stops or [seconds] pass.
+  Future<void> listen(String name, bool Function() speaking, Future<void> Function() ask,
+      {double seconds = 12}) async {
+    // A video takes seconds to start: it is running before he is asked.
     final recording = await outside.ask('record', name);
-    final mouth = <List<int>>[], clock = Stopwatch()..start();
-    var shown = false;
-    while (speaking() && clock.elapsedMilliseconds < seconds * 1000) {
-      final engine = boro;
-      if (engine != null) {
-        mouth.add([DateTime.now().millisecondsSinceEpoch, ((engine.openness as double) * 100).round()]);
+    final served = service.voices.length, mouth = <List<int>>[];
+    try {
+      await ask();
+      final waited = Stopwatch()..start();
+      await until('he starts to speak', speaking, seconds: 25);
+      note('silence', waited.elapsedMilliseconds / 1000);
+      final clock = Stopwatch()..start();
+      var shown = false;
+      while (speaking() && clock.elapsedMilliseconds < seconds * 1000) {
+        final engine = boro;
+        if (engine != null) {
+          mouth.add([DateTime.now().millisecondsSinceEpoch, ((engine.openness as double) * 100).round()]);
+        }
+        if (!shown && clock.elapsedMilliseconds > 1500) {
+          shown = true;
+          unawaited(picture(name));
+        }
+        await pause(.03);
       }
-      if (!shown && clock.elapsedMilliseconds > 1500) {
-        shown = true;
-        unawaited(picture(name));
-      }
-      await pause(.03);
+      note('spoke', clock.elapsedMilliseconds / 1000);
+    } finally {
+      if (recording) await outside.ask('stop', name);
     }
-    note('spoke', clock.elapsedMilliseconds / 1000);
-    if (recording) await outside.ask('stop', name);
     note('pieces', service.voices.length - served);
     note('mouth', mouth);
     if (mouth.isEmpty) return;

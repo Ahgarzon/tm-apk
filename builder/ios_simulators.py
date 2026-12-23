@@ -190,17 +190,18 @@ def rehearse(env):
             ('signing-tests', r'Ran (\d+)', 'python3', f'{recipe}/manual_signing_test.py'),
             ('upload-audit', None, 'node', f'{recipe}/source-upload-audit.mjs', '.'),
             ('packages', None, 'flutter', 'pub', 'get', '--enforce-lockfile'),
-            ('flutter-tests', r'\+(\d+)', 'flutter', 'test', '--no-pub',
+            ('flutter-tests', r'(\d+) tests? passed', 'flutter', 'test', '--no-pub',
              '--dart-define=TOURMAPS_API_BASE_URL=https://api.example.invalid/api'),
             ('analysis', None, 'flutter', 'analyze', '--no-pub', '--no-fatal-infos', '--no-fatal-warnings'),
             ('project', None, 'flutter', 'build', 'ios', '--config-only', '--debug', *plain),
-            ('pods', None, 'pod', 'install', '--deployment', '--project-directory=ios'),
+            ('pods', None, 'pod', 'install', '--deployment'),
             ('swift-packages', None, 'xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/Runner.xcworkspace',
              '-scheme', 'Runner', '-onlyUsePackageVersionsFromResolvedFile'),
             ('native-tests', r'Executed (\d+) test', 'xcodebuild', 'test', '-parallel-testing-enabled', 'NO',
              '-workspace', 'ios/Runner.xcworkspace', '-scheme', 'Runner', '-configuration', 'Debug',
              '-destination', f'id={phone}', 'CODE_SIGNING_ALLOWED=NO', 'FLUTTER_TARGET=lib/main.dart')):
-        started, good = time.monotonic(), quiet(label, *command, cwd=APP, env=env, limit=60 * 60) == 0
+        started, folder = time.monotonic(), APP / 'ios' if label == 'pods' else APP
+        good = quiet(label, *command, cwd=folder, env=env, limit=60 * 60) == 0
         said = re.findall(count, (PRIVATE / f'{label}.log').read_text(encoding='utf-8', errors='replace')) if count else []
         print(f'{"ok " if good else "BAD"} {label:<14} {time.monotonic() - started:5.0f} s',
               *([f'{max(map(int, said))} passed or ran'] if said else []))
@@ -221,8 +222,9 @@ def source(commit):
         env = {**os.environ, 'GIT_SSH_COMMAND': f'ssh -i {key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes '
                                                 f'-o UserKnownHostsFile={BUILDER / "github_known_hosts"}'}
         must('Git could not start', 'source', 'git', 'init', '--quiet', APP)
+        must('Git could not start', 'source', 'git', '-C', APP, 'remote', 'add', 'origin', SOURCE)
         must('The app commit could not be fetched', 'source', 'git', '-C', APP, 'fetch', '--quiet', '--depth=1',
-             SOURCE, commit, env=env, limit=300)
+             'origin', commit, env=env, limit=300)
     finally:
         key.unlink(missing_ok=True)
     must('The app commit could not be opened', 'source', 'git', '-C', APP, 'checkout', '--quiet', '--detach', commit)
@@ -250,7 +252,7 @@ def tools():
 
 # --- And holds the phones -----------------------------------------------------
 
-def calm(limit=300):
+def calm(limit=120):
     """A phone that starts for the first time keeps the whole Mac busy, and then nothing answers."""
     started = time.monotonic()
     while os.getloadavg()[0] > 3 * os.cpu_count() and time.monotonic() - started < limit:
@@ -292,8 +294,9 @@ class Phone:
         calm()
         self.home = Path.home() / 'Library/Developer/CoreSimulator/Devices' / self.id / 'data'
         if kind.startswith('iPad'):  # only its window can be turned
-            subprocess.run(['open', Path(os.environ['DEVELOPER_DIR']) / 'Contents/Developer/Applications/Simulator.app',
-                            '--args', '-CurrentDeviceUDID', self.id])
+            windows = Path(os.environ['DEVELOPER_DIR']) / 'Contents/Developer/Applications'
+            quiet('simctl', 'ls', windows)  # Xcode 27 answered that it has no Simulator
+            subprocess.run(['open', windows / 'Simulator.app', '--args', '-CurrentDeviceUDID', self.id])
 
     def install(self, app):
         simctl('install', self.id, app)
@@ -306,7 +309,13 @@ class Phone:
                 f'insert or replace into access ({",".join(columns)}) select '
                 + ','.join("'kTCCServiceSpeechRecognition'" if x == 'service' else x for x in columns)
                 + " from access where service = 'kTCCServiceMicrophone' and client = ?", (BUNDLE,))
-        simctl('location', self.id, 'set', '2.4418,-76.6063')  # Parque Caldas, Popayán
+        # Parque Caldas, Popayán. Two steps to one side and back, slowly and for
+        # longer than the walk: iOS 26 gives a position that stays still only
+        # once, and a minute later it is old for the app.
+        simctl('location', self.id, 'set', '2.4418,-76.6063')
+        if quiet('simctl', 'xcrun', 'simctl', 'location', self.id, 'start', '--speed=0.05', '--interval=1',
+                 *['2.4418,-76.6063', '2.44182,-76.6063'] * 25, limit=60) != 0:
+            print('NOTE: the position of this phone stays still')
         self.folder = Path(simctl('get_app_container', self.id, BUNDLE, 'data').strip()) / 'Documents/walk'
         self.folder.mkdir(parents=True)
         (self.folder / 'outside').touch()
@@ -326,10 +335,12 @@ class Phone:
         elif what == 'record':
             self.recording = subprocess.Popen(
                 ['xcrun', 'simctl', 'io', self.id, 'recordVideo', '--codec=h264', '--force', str(self.private / f'{name}.mov')],
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
             return 'started' in self.recording.stderr.readline().lower()
         elif what == 'stop':
-            self.recording.send_signal(signal.SIGINT)
+            # The one that records is a child of the one we started: told alone,
+            # the parent leaves and the child goes on until the phone is off.
+            os.killpg(self.recording.pid, signal.SIGINT)
             self.recording.wait(30)
         elif what == 'leave':
             simctl('launch', self.id, 'com.apple.Preferences')
@@ -397,6 +408,8 @@ def walk_on(name, kind, system):
         # The next phone has its own walk. Only our own words may reach a public log.
         problem = problem or (str(error) if type(error) is RuntimeError else type(error).__name__)
     if ear:
+        if ear.poll() is not None:
+            print('NOTE: the sound of this phone was not recorded')
         ear.send_signal(signal.SIGINT)
         ear.wait(30)
     if problem == CLOSED and not crash_report(phone.process, phone.private):
