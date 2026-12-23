@@ -207,28 +207,21 @@ class Listener(unittest.TestCase):
     def test_in_the_whole_app_his_ear_never_closes_the_sound_under_a_guide(self):
         for closes, code in (([], 0), ([990, 1100], 0), ([1020], 1)):  # before it, after it and under it
             with tempfile.TemporaryDirectory() as name, mock.patch.object(simulators, 'WORK', Path(name)), \
-                    mock.patch.object(simulators, 'must'), mock.patch.object(simulators, 'simctl') as simctl:
-                phone = Pretended(Path(name) / 'walk')
-                phone.private = phone.log = Path(name)
-                phone.id = 'phone'
-                phone.folder.mkdir()
-                (phone.folder / '001.done').write_text('yes')  # of the walk before
+                    mock.patch.object(simulators, 'must'):
+                phone = Pretended(Path(name))
+                phone.private, phone.log = Path(name), Path(name) / 'app.log'
 
-                def walk(limit):
-                    self.assertEqual([x.name for x in phone.folder.iterdir()], ['outside'])
+                def walk():
+                    self.assertIn('guide', (phone.folder / 'outside').read_text())
                     self.assertTrue(os.environ['SIMCTL_CHILD_DYLD_INSERT_LIBRARIES'].endswith('ear.dylib'))
                     phone.log.write_text('\n'.join(['words of the app'] + [
                         json.dumps({'at': at, 'open': False, 'what': 'session'}) for at in closes]))
-                    (phone.folder / 'report.json').write_text(json.dumps(
-                        {**REPORT, 'steps': [{**STEP, 'name': 'guide', 'sounds': [1000000, 1045000, 1051000]}]}))
-                    return None
 
-                phone.walk, report = walk, json.loads(json.dumps(REPORT))
-                self.assertIsNone(simulators.guide(phone, report))
-            simctl.assert_called_once_with('terminate', 'phone', simulators.BUNDLE)
+                phone.walk, step = walk, {**STEP, 'name': 'guide', 'sounds': [1000000, 1045000, 1051000]}
+                self.assertIsNone(simulators.guide(phone))
+                simulators.under(step, phone)
             self.assertNotIn('SIMCTL_CHILD_DYLD_INSERT_LIBRARIES', os.environ)
-            self.assertEqual([x['name'] for x in report['steps']], ['map', 'guide'])
-            self.assertEqual(simulators.summary(report)[1], code, closes)
+            self.assertEqual(simulators.summary({**REPORT, 'steps': [step]})[1], code, closes)
 
     def test_not_well_when_nobody_saw_it(self):
         with tempfile.TemporaryDirectory() as folder:

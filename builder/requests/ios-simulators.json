@@ -1,11 +1,10 @@
 {
   "source_commit": "e418187780156d3b244981a2392884d89dedf865",
   "macs": [
-    "xcode-27"
+    "macos-26-intel"
   ],
   "phones": [
-    "large",
-    "tablet"
-  ],
-  "store_checks": "macos-26-intel"
+    "listener",
+    "guide"
+  ]
 }

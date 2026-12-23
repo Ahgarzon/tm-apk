@@ -9,8 +9,8 @@ With store_checks one more Mac runs what the store archive checks before it
 signs: all the tests of the app and the native ones. Better to know it here.
 With hearing another one, without the app, writes down what the recognizer
 inside the device understands when every voice of the Mac calls Boro.
-The phone called listener has only the part of the app that waits for the name
-of Boro, and tells whether the guide of a place goes on sounding meanwhile.
+Two phones tell whether the guide of a place goes on sounding while Boro waits
+for his name: listener has only that part of the app, and guide the whole app.
 
 The source is private and those logs are public: they show only fixed names and
 numbers. Pictures, videos, reports and logs leave encrypted for
@@ -59,15 +59,15 @@ FLUTTER_URL = 'https://storage.googleapis.com/flutter_infra_release/releases/sta
 # asks for iOS 15.6 and the oldest system that Apple still gives for a simulator is iOS 16.
 MACS = {
     'macos-15': ('26.3', {
-        'listener': ('iPhone 17 Pro Max', '26.2'),
+        'listener': ('iPhone 17 Pro Max', '26.2'), 'guide': ('iPhone 17 Pro Max', '26.2'),
         'small': ('iPhone SE (3rd generation)', '26.2'), 'tablet': ('iPad Pro 13-inch (M5)', '26.2'),
         'large': ('iPhone 17 Pro Max', '26.2'), 'oldest': ('iPhone SE (3rd generation)', '16.4')}),
     'macos-26': ('26.6', {  # the Mac and Xcode of the store archive
-        'listener': ('iPhone 17 Pro Max', '26.5'),
+        'listener': ('iPhone 17 Pro Max', '26.5'), 'guide': ('iPhone 17 Pro Max', '26.5'),
         'small': ('iPhone SE (3rd generation)', '26.5'), 'tablet': ('iPad Pro 13-inch (M5)', '26.5'),
         'large': ('iPhone 17 Pro Max', '26.5'), 'oldest': ('iPhone SE (3rd generation)', '16.4')}),
     'xcode-27': ('27.2', {
-        'listener': ('iPhone 18 Pro Max', '27.2'),
+        'listener': ('iPhone 18 Pro Max', '27.2'), 'guide': ('iPhone 18 Pro Max', '27.2'),
         'large': ('iPhone 18 Pro Max', '27.2'), 'tablet': ('iPad Pro 13-inch (M5)', '27.2')}),
 }
 # Free when the others are all taken, but slow: its iPad is the one with fewer points. Its graphics
@@ -75,6 +75,7 @@ MACS = {
 # on an Apple chip): what it says about the app is good, how Boro is drawn is judged on the others.
 MACS['macos-26-intel'] = ('26.6', {**MACS['macos-26'][1], 'tablet': ('iPad mini (A17 Pro)', '26.5')})
 LISTENER = 'listener'
+GUIDE = 'guide'
 STORE = 'store-checks'
 HEARING = 'hearing'
 CALLS = {  # the language that the app asks for, and how a visitor calls him
@@ -500,13 +501,13 @@ def walk_on(name, kind, system):
         phone = Phone(name, kind, system)
         phone.install(APP / 'build/ios/iphonesimulator/Runner.app')
         ear = listen(phone.private)
-        problem = phone.walk()
+        problem = guide(phone) if name == GUIDE else phone.walk()
         report = json.loads((phone.folder / 'report.json').read_text(encoding='utf-8'))
-        if name == 'large' and not problem:
-            problem = guide(phone, report)
         for step in report['steps']:
             if step.get('mouth'):
                 step['heard'] = heard(phone.private, step['mouth'][0][0] / 1000, step['mouth'][-1][0] / 1000)
+            if step.get('sounds'):
+                under(step, phone)
         (phone.private / 'report.json').write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
     except (RuntimeError, OSError, subprocess.SubprocessError, StopIteration) as error:
         # The next phone has its own walk. Only our own words may reach a public log.
@@ -527,8 +528,8 @@ def walk_on(name, kind, system):
     return code
 
 
-def guide(phone, report):
-    """The app once more, on a phone whose ear opens: the guide of a place while Boro waits for his name."""
+def guide(phone):
+    """The walk before a place whose guide sounds by itself, on a phone where Boro does wait for his name."""
     folder, library = WORK / 'ear', WORK / 'ear/ear.dylib'
     folder.mkdir(exist_ok=True)
     target = ('-target', f'{platform.machine()}-apple-ios15.6-simulator')
@@ -536,28 +537,21 @@ def guide(phone, report):
          BUILDER / 'ios_listener/ear.c', '-o', folder / 'ear.o')
     must('The ear did not compile', 'ear', 'xcrun', '--sdk', 'iphonesimulator', 'swiftc', *target, '-parse-as-library', '-module-name',
          'Ear', '-emit-library', BUILDER / 'ios_listener/ear.swift', folder / 'ear.o', '-o', library)
-    simctl('terminate', phone.id, BUNDLE)
-    for old in phone.folder.iterdir():
-        old.unlink()
-    (phone.folder / 'outside').write_text('guide')
-    phone.log = phone.private / 'guide.log'
+    (phone.folder / 'outside').write_text('guide slow' if SLOW else 'guide')
     os.environ['SIMCTL_CHILD_DYLD_INSERT_LIBRARIES'] = str(library)
     try:
-        problem = phone.walk(limit=6 * 60)
+        return phone.walk()
     finally:
         del os.environ['SIMCTL_CHILD_DYLD_INSERT_LIBRARIES']
-    more = json.loads((phone.folder / 'report.json').read_text(encoding='utf-8'))
-    for step in more['steps']:
-        if step.get('sounds'):
-            since, again, until = (x / 1000 for x in step['sounds'])
-            step['heard'] = heard(phone.private, again, until)
-            step['closings'] = sum(x['what'] == 'session' and not x['open'] and since <= x['at'] <= until for x in told(phone.log))
-            if step['closings'] and step['ok']:
-                step.update(ok=False, problem=f'he closed the sound of the app {step["closings"]} times under the guide')
-    for part in ('steps', 'pictures', 'errors'):
-        report[part] += more[part]
-    report['finished'] = report['finished'] and more['finished']
-    return problem
+
+
+def under(step, phone):
+    """How the guide was heard once his ear had opened again, and whether he closed the sound of the app under it."""
+    since, again, until = (x / 1000 for x in step['sounds'])
+    step['heard'] = heard(phone.private, again, until)
+    closed = sum(x['what'] == 'session' and not x['open'] and since <= x['at'] <= until for x in told(phone.log))
+    if closed and step['ok']:
+        step.update(ok=False, problem=f'he closed the sound of the app {closed} times under the guide')
 
 
 def told(log):

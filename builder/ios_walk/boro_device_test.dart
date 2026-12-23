@@ -131,7 +131,7 @@ class _Tour {
     await walk.picture('guide');
     int now() => DateTime.now().millisecondsSinceEpoch;
     final from = now(), before = turns;
-    await walk.until('his ear opens again', () => turns > before, seconds: 60);
+    await walk.until('his ear opens again', () => turns > before, seconds: 90);
     final again = now();
     await walk.pause(6);
     walk.note('sounds', [from, again, now()]);

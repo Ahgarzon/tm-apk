@@ -79,7 +79,7 @@ class PretendService extends HttpOverrides {
         json = {'error': 'voice-busy'};
       }
     } else if (path.endsWith('.mp3')) {
-      response.add(_narration(75));
+      response.add(_narration(300));
     } else if (path.contains('/fotos/') || path.contains('/photo/')) {
       response.add(_photo);
     } else {
@@ -247,10 +247,10 @@ class Outside {
   late final String _told = _there ? File('${folder.path}/outside').readAsStringSync() : '';
 
   /// This Mac needs a minute or more for a picture.
-  late final bool slow = _told == 'slow';
+  late final bool slow = _told.contains('slow');
 
   /// This time only the guide of a place, with an ear that opens.
-  late final bool guide = _told == 'guide';
+  late final bool guide = _told.contains('guide');
 
   /// Whether it did it.
   Future<bool> ask(String what, [String name = '']) async {
