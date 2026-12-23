@@ -68,7 +68,8 @@ def start_sound(env):
         b.run('sound-packages', ['sudo', '-n', 'apt-get', 'update'], timeout=180)
         b.run('sound-packages', ['sudo', '-n', 'apt-get', 'install', '-y', '--no-install-recommends',
                                  'pulseaudio', 'pulseaudio-utils', 'libpulse-dev', 'libasound2-plugins'], timeout=180)
-        b.run('sound-server', ['pulseaudio', '--start', '--exit-idle-time=-1'], env=env, timeout=30)
+        b.run('sound-server', ['pulseaudio', '--start', '--exit-idle-time=-1', '--log-level=debug',
+                               f"--log-target=newfile:{b.LOG / 'sound-server-debug.log'}"], env=env, timeout=30)
         for cable in ('visitor', 'speaker'):
             b.run('sound-cable', ['pactl', 'load-module', 'module-null-sink', 'sink_name='+cable], env=env, timeout=30)
         b.run('sound-default', ['pactl', 'set-default-sink', 'speaker'], env=env, timeout=30)
@@ -77,7 +78,9 @@ def start_sound(env):
         b.run('sound-trial', ['bash', '-c', 'cd "$ANDROID_HOME/emulator"; ls -R lib64 | grep -i "pulse\\|asound"; '
               'find . -name "qemu-system-x86_64*"; for f in $(find . -name "qemu-system-x86_64-headless" -o -name "libandroid-emu*.so"); do '
               'echo "== $f"; strings -n 5 $f | grep -i "pulse\\|asound\\|QEMU_PA\\|QEMU_AUDIO\\|pa_context\\|pa_threaded" | sort -u | head -70; done; '
-              'echo "runtime=$XDG_RUNTIME_DIR"; ls -la "$XDG_RUNTIME_DIR/pulse"; pactl info'], env=env, timeout=60)
+              'echo "runtime=$XDG_RUNTIME_DIR"; ls -la "$XDG_RUNTIME_DIR/pulse"; pactl info; '
+              'sudo apt-get install -y linux-modules-extra-$(uname -r) alsa-utils | tail -3; '
+              'sudo modprobe snd-aloop && sudo chmod a+rw /dev/snd/*; cat /proc/asound/cards; aplay -l; true'], env=env, timeout=170)
         return True
     except RuntimeError:
         print('Matrix: this runner has no sound; listening and speaking are not measured here.', flush=True)
@@ -88,18 +91,28 @@ def turn_on(device, env, sound):
     """The emulator, its adb and whether it is really connected to the cables: one without them blocks the
     app that listens. It only says in its own log that it could not."""
     adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
-    for driver in (*(('pa', 'alsa') if sound else ()), None):
-        log = b.LOG / f'emulator-{driver}.log'
+    loop = {'QEMU_ALSA_DAC_DEV': 'plughw:Loopback,0,0', 'QEMU_ALSA_ADC_DEV': 'plughw:Loopback,0,1'}
+    for number, (driver, extra) in enumerate((*((('pa', {}), ('alsa', {}), ('alsa', loop)) if sound else ()), (None, {}))):
+        log = b.LOG / f'emulator-{number}-{driver}.log'
         emulator = subprocess.Popen(
             [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-no-window',
              '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-memory', str(device['memory']),
              '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on',
              *(['-audio', driver, '-allow-host-audio'] if driver else ['-no-audio'])],
-            env={**env, 'PULSE_LOG': '4'}, stdout=log.open('ab'), stderr=subprocess.STDOUT)
-        b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=240)
-        if not driver or 'Could not init' not in log.read_text(errors='replace'):
-            break
-        print(f'Matrix: the emulator has no sound with {driver}.', flush=True)
+            env={**env, 'PULSE_LOG': '4', **extra}, stdout=log.open('ab'), stderr=subprocess.STDOUT)
+        try:
+            b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=80 if driver else 240)
+            if not driver or 'Could not init' not in log.read_text(errors='replace'):
+                print(f'Matrix: the emulator has sound with way {number}: {driver}.', flush=True)
+                break
+        except RuntimeError:
+            if not driver:
+                raise
+        print(f'Matrix: the emulator has no sound with way {number}: {driver}.', flush=True)
+        with contextlib.suppress(Exception):
+            b.run('sound-trial', ['bash', '-c', f'echo "== way {number}"; pactl list clients; pactl list short; '
+                  'P=$(pgrep -f qemu-system | head -1); grep -i "pulse\\|asound" /proc/$P/maps | awk \'{print $6}\' | sort -u; '
+                  'for t in /proc/$P/task/*; do echo "$(cat $t/comm) $(sudo cat $t/wchan)"; done | sort | uniq -c'], env=env, timeout=30)
         turn_off(emulator, adb, env)
     wait_until_booted(adb, env, emulator, timeout=480)
     return emulator, adb, bool(driver)
@@ -641,8 +654,6 @@ def main():
         (OUT / 'result.json').write_text(json.dumps(visit.result, ensure_ascii=False, indent=1), encoding='utf-8')
         phone.close()
         turn_off(emulator, adb, env)
-        with contextlib.suppress(Exception):
-            seal_log()
 
 
 if __name__ == '__main__':
@@ -653,3 +664,6 @@ if __name__ == '__main__':
         print('STOP: '+(str(error) if isinstance(error, (RuntimeError, ValueError)) else type(error).__name__),
               file=sys.stderr)
         raise SystemExit(1)
+    finally:
+        with contextlib.suppress(Exception):
+            seal_log()
