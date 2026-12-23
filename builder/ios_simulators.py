@@ -155,8 +155,9 @@ def check():
             rows.append({'result': mac, 'mac': mac, 'xcode': xcode, 'phones': ' '.join(chosen)})
     if asked.get('store_checks') is True:  # the Mac and Xcode of the store archive
         rows.append({'result': 'store', 'mac': 'macos-26', 'xcode': MACS['macos-26'][0], 'phones': STORE})
-    if asked.get('hearing') is True:  # only macOS 26 lets a program have that recognizer
-        rows.append({'result': HEARING, 'mac': 'macos-26', 'xcode': MACS['macos-26'][0], 'phones': HEARING})
+    if asked.get('hearing') in (True, 'macos-26-intel'):  # only macOS 26 lets a program have that recognizer
+        mac = 'macos-26' if asked['hearing'] is True else asked['hearing']
+        rows.append({'result': HEARING, 'mac': mac, 'xcode': MACS[mac][0], 'phones': HEARING})
     if not rows or not set(phones) <= {x for mac in macs for x in MACS[mac][1]}:
         raise RuntimeError('phones must be names of builder/ios_simulators.py')
     print('App commit:', commit, *(f'| {x["mac"]}: {x["phones"]}' for x in rows))

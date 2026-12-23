@@ -1,11 +1,5 @@
 {
   "source_commit": "4f20eec6d5dbd0fbb147236f9dbf8f1bab96901c",
-  "macs": [
-    "macos-26-intel"
-  ],
-  "phones": [
-    "small",
-    "tablet",
-    "large"
-  ]
+  "macs": [],
+  "hearing": "macos-26-intel"
 }
