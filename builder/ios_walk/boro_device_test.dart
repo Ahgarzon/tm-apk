@@ -259,6 +259,12 @@ class _Tour {
     }
     walk.note('real ear', walk.scene()['status']);
     await walk.picture('real-ear');
+    // Nobody speaks for a while. The app closes this ear after 25 s and opens
+    // another: what the phone answers to that must not leave the chat deaf.
+    await walk.pause(34);
+    walk.note('after a silence', walk.scene()['status']);
+    walk.note('the phone said', Ear.said.join(' | '));
+    await walk.picture('silence');
     // What follows is what a phone with a microphone would tell.
     await Ear.pretendToHear();
     await touch();

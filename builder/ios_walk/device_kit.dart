@@ -463,6 +463,9 @@ class Ear extends BinaryMessenger {
   static bool pretend = false;
   int _turn = 0;
 
+  /// What the phone's own recognizer told the app, and when.
+  static final said = <String>[];
+
   @override
   Future<ByteData?>? send(String channel, ByteData? message) {
     if (channel == 'plugin.csdcorp.com/speech_to_text' && message != null) {
@@ -490,8 +493,18 @@ class Ear extends BinaryMessenger {
   }
 
   @override
-  void setMessageHandler(String channel, MessageHandler? handler) =>
-      _phone.setMessageHandler(channel, handler);
+  void setMessageHandler(String channel, MessageHandler? handler) {
+    if (channel != 'plugin.csdcorp.com/speech_to_text' || handler == null) {
+      return _phone.setMessageHandler(channel, handler);
+    }
+    _phone.setMessageHandler(channel, (message) {
+      final call = message == null || pretend ? null : _codec.decodeMethodCall(message);
+      if (const ['notifyStatus', 'notifyError'].contains(call?.method)) {
+        said.add('${DateTime.now().toIso8601String().substring(11, 23)} ${call!.arguments}');
+      }
+      return handler(message);
+    });
+  }
 
   @override
   Future<void> handlePlatformMessage(
