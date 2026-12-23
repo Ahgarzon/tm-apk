@@ -1,0 +1,96 @@
+name: TourMaps app tests
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full SHA of the app commit to test
+        required: true
+        type: string
+  push:
+    # Until this file is in main nobody can start it by hand: pushing a new
+    # request does it.
+    branches: ['claude/boro-publico-*']
+    paths: ['builder/requests/app-tests.json']
+permissions:
+  contents: read
+jobs:
+  check:
+    # Only Ahgarzon, also when somebody repeats a run.
+    if: github.actor_id == '114458437' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - name: Get only this public builder, pinned to this workflow revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          python3 -m unittest discover -s builder -p 'test_app_tests.py'
+      - id: commit
+        name: Accept only a full commit SHA
+        env:
+          REQUESTED_COMMIT: ${{ inputs.source_commit }}
+        run: python3 builder/app_tests.py check
+  test:
+    needs: check
+    name: Part ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1', '2', '3', '4', '5', '6', checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PART: ${{ matrix.part }}
+      SOURCE_COMMIT: ${{ needs.check.outputs.commit }}
+    steps:
+      - name: Get only this public builder, pinned to this workflow revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - id: source
+        name: Get exactly that commit of the private app
+        env:
+          TOURMAPS_SOURCE_SSH_KEY: ${{ secrets.TOURMAPS_SOURCE_SSH_KEY }}
+        run: python3 builder/app_tests.py source
+      - id: cache
+        name: Reuse Flutter and the public packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/app-tests-tools
+          key: ${{ steps.source.outputs.tools }}
+          restore-keys: ${{ steps.source.outputs.flutter }}
+      - name: Install what the cache did not bring
+        run: python3 builder/app_tests.py tools
+      - name: Keep the tools for the next run
+        if: matrix.part == 'checks' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/app-tests-tools
+          key: ${{ steps.source.outputs.tools }}
+      - name: Run this part
+        run: python3 builder/app_tests.py run "$PART"
+      - name: Encrypt the complete output
+        if: always()
+        run: python3 builder/app_tests.py seal "$PART"
+      - name: Keep the encrypted output three days
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-tests-${{ matrix.part }}
+          path: ${{ runner.temp }}/app-tests/sealed/*.cms
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
