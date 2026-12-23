@@ -124,10 +124,12 @@ class _StoreTour {
     });
     await walk.step('categoria', () async {
       for (final name in ['Iglesias', 'Museos', 'Semana Santa']) {
+        await Scrollable.ensureVisible(walk.tester.element(find.text(name).first), alignment: .5);
         await walk.tap(find.text(name));
         await walk.whenDrawn();
         await walk.shoot('categoria-${name.toLowerCase().replaceAll(' ', '-')}', times: 1, logo: true);
       }
+      await Scrollable.ensureVisible(walk.tester.element(find.text('Todos').first));
       await walk.tap(find.text('Todos'));
     });
     await walk.step('menu', () async {

@@ -48,7 +48,11 @@ jobs:
           cp builder/ios_store_walk/*.dart "$app/integration_test/"
           cd "$app"
           export PUB_CACHE="$HOME/app-tests-tools/pub-cache" PATH="$HOME/app-tests-tools/flutter/bin:$PATH"
-          dart analyze --format=machine integration_test > "$RUNNER_TEMP/walk.txt" 2>&1
-          grep -c '|' "$RUNNER_TEMP/walk.txt" || true
-          grep -E '^(ERROR|WARNING)\|' "$RUNNER_TEMP/walk.txt" | awk -F'|' '{n=split($4, p, "/"); print $1, $3, p[n] ":" $5 ":" $6}' | tee "$RUNNER_TEMP/faults.txt"
-          ! grep -q '^ERROR' "$RUNNER_TEMP/faults.txt"
+          code=0
+          dart analyze --format=machine integration_test > "$RUNNER_TEMP/walk.txt" 2>&1 || code=$?
+          echo "The analyzer ended with $code and wrote $(wc -l < "$RUNNER_TEMP/walk.txt") lines about $(ls integration_test | wc -l) files"
+          awk -F'|' '/^(ERROR|WARNING|INFO)\|/ {n=split($4, p, "/"); print $1, $3, p[n] ":" $5 ":" $6}' "$RUNNER_TEMP/walk.txt"
+          # Something with a wrong name on purpose: it says that the analyzer does look at them.
+          printf 'void main() => nothingHasThisName();\n' > integration_test/wrong.dart
+          dart analyze --format=machine integration_test/wrong.dart 2>&1 | grep -c '^ERROR|' || true
+          exit $code

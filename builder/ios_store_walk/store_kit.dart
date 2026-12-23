@@ -344,6 +344,7 @@ class Walk {
     for (var i = 0; i < 60; i++) {
       final page = tester.stateList<ScrollableState>(find.byType(Scrollable)).where((s) =>
           axisDirectionToAxis(s.axisDirection) == Axis.vertical &&
+          (ModalRoute.of(s.context)?.isCurrent ?? false) &&
           s.position.hasContentDimensions && s.position.maxScrollExtent > 0).firstOrNull?.position;
       if (page == null) return seen(what);
       final there = seen(what), by = there ? tester.getTopLeft(what.first).dy - below : 420.0;
