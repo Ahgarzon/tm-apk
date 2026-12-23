@@ -23,5 +23,5 @@
     "xcode-27": 0
   },
   "wait": 25,
-  "finish": false
+  "finish": true
 }
