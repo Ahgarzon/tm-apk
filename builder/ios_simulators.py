@@ -7,6 +7,8 @@ while this program takes the pictures from outside.
 
 With store_checks one more Mac runs what the store archive checks before it
 signs: all the tests of the app and the native ones. Better to know it here.
+With hearing another one, without the app, writes down what the recognizer
+inside the device understands when every voice of the Mac calls Boro.
 
 The source is private and those logs are public: they show only fixed names and
 numbers. Pictures, videos, reports and logs leave encrypted for
@@ -25,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import random
 import re
 import shutil
 import signal
@@ -34,6 +37,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import wave
 import zipfile
 
 REPOSITORY = 'Ahgarzon/tm-apk'
@@ -60,6 +64,14 @@ MACS = {
 }
 MACS['macos-26-intel'] = MACS['macos-26']  # slower, but free when the others are all taken
 STORE = 'store-checks'
+HEARING = 'hearing'
+CALLS = {  # the language that the app asks for, and how a visitor calls him
+    'es-CO': ('Boro', 'Oye Boro', 'Boro, ¿qué tengo cerca?', 'Boro, llévame al Parque Caldas'),
+    'en-US': ('Boro', 'Hey Boro', 'Boro, what can I see near me?', 'Boro, take me to the clock tower'),
+    'fr-FR': ('Boro', 'Salut Boro', "Boro, qu'est-ce qu'il y a près d'ici ?", 'Boro, où est-ce que je peux manger ?'),
+}
+NOT_PEOPLE = {'Albert', 'Bad News', 'Bahh', 'Bells', 'Boing', 'Bubbles', 'Cellos', 'Good News', 'Jester', 'Organ', 'Superstar',
+              'Trinoids', 'Whisper', 'Wobble', 'Zarvox'}
 CLOSED = 'THE APP CLOSED BY ITSELF'
 WALK_LIMIT = 20 * 60  # for each phone; the job allows more, so a stuck walk still leaves its pictures
 
@@ -139,6 +151,8 @@ def check():
             rows.append({'result': mac, 'mac': mac, 'xcode': xcode, 'phones': ' '.join(chosen)})
     if asked.get('store_checks') is True:  # the Mac and Xcode of the store archive
         rows.append({'result': 'store', 'mac': 'macos-26', 'xcode': MACS['macos-26'][0], 'phones': STORE})
+    if asked.get('hearing') is True:  # only macOS 26 lets a program have that recognizer
+        rows.append({'result': HEARING, 'mac': 'macos-26', 'xcode': MACS['macos-26'][0], 'phones': HEARING})
     if not rows or not set(phones) <= {x for mac in macs for x in MACS[mac][1]}:
         raise RuntimeError('phones must be names of builder/ios_simulators.py')
     print('App commit:', commit, *(f'| {x["mac"]}: {x["phones"]}' for x in rows))
@@ -150,6 +164,8 @@ def check():
 def build():
     os.umask(0o077)
     quiet('mac', 'sudo', '-n', 'mdutil', '-a', '-i', 'off')  # nobody will search this Mac
+    if os.environ['PHONES'] == HEARING:
+        return hear()
     source(os.environ['SOURCE_COMMIT'])
     env = tools()
     if os.environ['PHONES'] == STORE:
@@ -210,6 +226,48 @@ def rehearse(env):
         print('BAD the store archive refuses a changed lock file:', *changed)
         quiet('locks', 'git', '-C', APP, 'diff', '--', *LOCKS)
     return 1 if bad or changed else 0
+
+
+def hear():
+    """Every voice of this Mac calls him, in a quiet place and in a noisy one."""
+    program, folder = WORK / 'hearing', PRIVATE / 'voices'
+    folder.mkdir(parents=True)
+    must('The hearing program did not compile', 'hearing', 'xcrun', '--sdk', 'macosx', 'swiftc', '-O', '-parse-as-library',
+         BUILDER / 'ios_hearing.swift', '-o', program)
+    people, bad = voices(subprocess.run(['say', '-v', '?'], capture_output=True, text=True, check=True).stdout), 0
+    for language, calls in CALLS.items():
+        files = []
+        for voice in (x for x, region in people if region[:2] == language[:2]):
+            for number, call in enumerate(calls):
+                name = f'{re.sub("[^A-Za-z]+", "-", voice)}{number}'
+                if quiet('say', 'say', '-v', voice, '-o', folder / 'said.wav', '--file-format=WAVE',
+                         '--data-format=LEI16@16000', call, limit=60) == 0:
+                    files += [around(folder / 'said.wav', folder / f'{language}-{name}-{place}.wav', noise)
+                              for place, noise in (('quiet', 0), ('noisy', .3))]
+        code = quiet(f'hearing-{language}', program, language, *files, limit=30 * 60)
+        texts = [json.loads(x)['text'] for x in (PRIVATE / f'hearing-{language}.log').read_text(encoding='utf-8').splitlines()
+                 if x.startswith('{')]
+        print(f'{"ok " if code == 0 else "BAD"} {language}: {sum("boro" in x.lower() for x in texts)} of {len(texts)} calls '
+              f'written with his name, {len(files)} said')
+        bad += code != 0
+    return 1 if bad else 0
+
+
+def voices(listed):
+    """Name and region of the voices that sound like somebody."""
+    return [x for x in re.findall(r'^(.+?)\s+([a-z]{2}_[A-Z]{2})\s+#', listed, re.M) if x[0] not in NOT_PEOPLE]
+
+
+def around(voice, target, noise):
+    """The same voice with half a second before and after, and that share of noise all along."""
+    with wave.open(str(voice)) as file:
+        rate, said = file.getframerate(), array.array('h', file.readframes(file.getnframes()))
+    pause, loud = array.array('h', bytes(rate)), (sum(x * x for x in said) / max(1, len(said))) ** .5
+    heard = array.array('h', (max(-32768, min(32767, round(random.gauss(x, loud * noise)))) for x in pause + said + pause))
+    with wave.open(str(target), 'wb') as file:
+        file.setparams((1, 2, rate, 0, 'NONE', ''))
+        file.writeframes(heard.tobytes())
+    return target
 
 
 def source(commit):
@@ -388,7 +446,7 @@ class Phone:
 
 
 def walk(names):
-    if names == STORE:
+    if names in (STORE, HEARING):
         return 0
     mac, chosen = os.environ['MAC'], names.split()
     codes = [walk_on(name, *MACS[mac][1][name]) for name in chosen]

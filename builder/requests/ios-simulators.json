@@ -1,7 +1,6 @@
 {
-  "source_commit": "0978899b90cfe98114bbd92645e9fc0b02264c44",
+  "source_commit": "dfe9fca50eb657f0e6083e54226e42e9b3199658",
   "macs": [
-    "macos-15",
     "macos-26",
     "xcode-27"
   ],
@@ -11,5 +10,6 @@
     "large",
     "oldest"
   ],
-  "store_checks": true
+  "store_checks": true,
+  "hearing": true
 }

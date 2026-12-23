@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import wave
 
 import ios_simulators as simulators
 
@@ -60,6 +61,8 @@ class Asked(unittest.TestCase):
         said = self.check({'source_commit': 'a' * 40, 'macs': [], 'store_checks': True})
         self.assertEqual(json.loads(said['macs']), [
             {'result': 'store', 'mac': 'macos-26', 'xcode': '26.6', 'phones': 'store-checks'}])
+        said = self.check({'source_commit': 'a' * 40, 'macs': [], 'hearing': True})
+        self.assertEqual([x['phones'] for x in json.loads(said['macs'])], ['hearing'])
 
     def test_nothing_but_a_full_commit_and_known_names(self):
         good = {'source_commit': 'a' * 40}
@@ -123,6 +126,29 @@ class Outside(unittest.TestCase):
         with mock.patch.object(simulators, 'simctl') as simctl:
             self.assertFalse(phone.do('picture', '../../other'))
         simctl.assert_not_called()
+
+
+class Hearing(unittest.TestCase):
+    def test_only_the_voices_of_people(self):
+        self.assertEqual(simulators.voices(
+            'Bells               en_US    # Hello! My name is Bells.\n'
+            'Eddy (Spanish (Mexico)) es_MX    # ¡Hola! Me llamo Eddy.\n'
+            'Mónica              es_ES    # ¡Hola! Me llamo Mónica.\n'),
+            [('Eddy (Spanish (Mexico))', 'es_MX'), ('Mónica', 'es_ES')])
+
+    def test_the_voice_stays_the_same_among_pauses_and_noise(self):
+        with tempfile.TemporaryDirectory() as folder:
+            voice, copy = Path(folder) / 'voice.wav', Path(folder) / 'copy.wav'
+            spoken = array.array('h', [8000, -8000] * 4000)
+            with wave.open(str(voice), 'wb') as file:
+                file.setparams((1, 2, 16000, 0, 'NONE', ''))
+                file.writeframes(spoken.tobytes())
+            for noise in (0, .3):
+                with wave.open(str(simulators.around(voice, copy, noise))) as file:
+                    heard = array.array('h', file.readframes(file.getnframes()))
+                self.assertEqual(len(heard), 24000)
+                far = [abs(a - b) for a, b in zip(heard, array.array('h', bytes(16000)) + spoken + array.array('h', bytes(16000)))]
+                self.assertAlmostEqual((sum(x * x for x in far) / len(far)) ** .5, 8000 * noise, delta=100)
 
 
 class Result(unittest.TestCase):
