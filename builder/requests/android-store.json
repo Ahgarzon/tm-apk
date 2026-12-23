@@ -1,9 +1,9 @@
 {
-  "note": "The route of Semana Santa without the other places over it.",
+  "note": "The main map with the story of the place playing, the menu and the categories, with a readable status bar.",
   "apk_run": "51315661779",
   "questions": false,
   "visits": [
-    {"device": "telefono", "part": "semana", "steps": ["recorrido-y-semana-santa", "recorrido-e-iglesias"]},
-    {"device": "tableta", "part": "semana", "steps": ["recorrido-y-semana-santa", "recorrido-e-iglesias"]}
+    {"device": "telefono", "part": "mapa", "steps": ["mapa-con-historia", "menu", "categorias"]},
+    {"device": "tableta", "part": "mapa", "steps": ["mapa-con-historia", "menu", "categorias"]}
   ]
 }

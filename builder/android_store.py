@@ -28,6 +28,7 @@ WALK, TOWER = 'Márcame una ruta cerca de mí', 'Cuéntame de la Torre del Reloj
 NAMED = 'Márcame una ruta por la Torre del Reloj, Santo Domingo y el Puente del Humilladero'
 PLACES = {'torre': ('torre', 'Torre del Reloj'), 'humilladero': ('humilladero', 'Puente del Humilladero'),
           'ermita': ('ermita', 'Ermita de Jes')}
+PARK, AWAY = ('-76.6064', '2.4419'), ('-76.6040', '2.4445')  # longitude first
 DAYS = {'viernes': ('Viernes Santo', ('María Salomé', 'La Magdalena', 'La Piedad', 'El Traslado de Cristo al Sepulcro',
                                       'La Virgen de la Soledad')),
         'jueves': ('Jueves Santo', ())}
@@ -192,6 +193,12 @@ def store_visit(phone, name, device, questions, env):
                 phone.tap(story)
                 time.sleep(2)
 
+        def stand(self, longitude, latitude):
+            """Walks: the phone hears the same place more than once, as from a real GPS."""
+            for _ in range(4):
+                phone.ask('emu', 'geo', 'fix', longitude, latitude)
+                time.sleep(2)
+
         def status_bar(self):
             for command in STATUS_BAR:
                 phone.shell(command)
@@ -314,6 +321,32 @@ def map_again(visit):
     visit.zoom()
     time.sleep(8)
     visit.burst('mapa-sin-aviso-lejos', 14, .3)
+
+
+def map_with_story(visit):
+    """The first page of the app with dark letters over its status bar is the one of Boro, and to open him stops the
+    story of the place in front. It starts again by itself when the visitor walks away from the park and comes back."""
+    visit.back_to_map()
+    visit.open_chat()
+    time.sleep(6)
+    visit.back_to_map()
+    for _ in range(2):
+        visit.stand(*AWAY)
+        time.sleep(20)
+        visit.stand(*PARK)
+        if visit.find('Pausar audio guía', 60):
+            break
+    else:
+        raise RuntimeError('The story does not start again')
+    visit.press('Centrar en mi ubicación', wait=8)
+    for number in (0, 1, 2):
+        if number:
+            visit.zoom()
+            time.sleep(8)  # the streets arrive later than the places
+        if paused := visit.find('Oír audio guía', 0):
+            visit.phone.tap(paused)
+            time.sleep(4)
+        visit.burst(f'mapa-con-historia-{number}', 18, .3)
 
 
 def menu(visit):
@@ -631,8 +664,8 @@ def live(visit):
 
 
 PARTS = {
-    'mapa': {'mapa': main_map, 'menu': menu, 'categorias': categories, 'ingles': speaks('English', 'ingles'),
-             'frances': speaks('Français', 'frances'), 'espanol': back_to_spanish, 'informe': report,
+    'mapa': {'mapa': main_map, 'mapa-con-historia': map_with_story, 'menu': menu, 'categorias': categories,
+             'ingles': speaks('English', 'ingles'), 'frances': speaks('Français', 'frances'), 'espanol': back_to_spanish, 'informe': report,
              'mapa-otra-vez': map_again},
     'lugares': {'torre': place('torre'), 'humilladero': place('humilladero'), 'ermita': place('ermita'), 'ciudades': cities,
                 'mi-plan': my_plan, 'popayan': popayan, 'descargar': download, 'pasaporte': passport, 'rutas': transport},
