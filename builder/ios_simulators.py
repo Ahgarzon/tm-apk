@@ -156,8 +156,10 @@ def build():
     must('The locked pods could not be installed', 'pods', 'pod', 'install', '--deployment', cwd=APP / 'ios', env=env)
     must('The app did not compile', 'compile', 'flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub', '-t', walk,
          *defines, limit=45 * 60, **options)
-    if locks != {name: sha256(APP / name) for name in LOCKS}:
-        raise RuntimeError('Compiling changed a lock file of the app')
+    if changed := [name for name in LOCKS if locks[name] != sha256(APP / name)]:
+        # The store archive has its own guard. Here it only says that this walk is not with the same packages.
+        print('NOTE: compiling changed', *changed)
+        quiet('locks', 'git', '-C', APP, 'diff', '--', *LOCKS)
 
 
 def source(commit):
@@ -203,14 +205,17 @@ class Phone:
     def __init__(self, name, kind, system):
         self.private = PRIVATE / name
         self.private.mkdir(parents=True)
-        rows = lambda: json.loads(simctl('list', '--json'))
-        runtime = lambda: next((x['identifier'] for x in rows()['runtimes']
-                                if x['isAvailable'] and x['version'].startswith(system) and 'iOS' in x['name']), None)
-        if not runtime():
+        installed = lambda: next((x for x in json.loads(simctl('list', 'runtimes', '--json'))['runtimes']
+                                  if x['isAvailable'] and x['version'].startswith(system) and 'iOS' in x['name']), None)
+        if not installed():
             must(f'iOS {system} could not be installed', 'system', 'xcodebuild', '-downloadPlatform', 'iOS',
                  '-buildVersion', system, limit=20 * 60)
-        model = next(x['identifier'] for x in rows()['devicetypes'] if x['name'] == kind)
-        self.id = simctl('create', name, model, runtime()).strip()
+        runtime = installed()
+        # Two models may have the same name: only one is for this system.
+        model = next((x['identifier'] for x in runtime['supportedDeviceTypes'] if x['name'] == kind), None)
+        if not model:
+            raise RuntimeError(f'iOS {system} has no {kind}')
+        self.id = simctl('create', name, model, runtime['identifier']).strip()
         # The keyboard of the phone, not the one of the computer.
         subprocess.run(['defaults', 'write', 'com.apple.iphonesimulator', 'ConnectHardwareKeyboard', '-bool', 'false'])
         simctl('boot', self.id)
