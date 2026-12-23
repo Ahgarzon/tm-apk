@@ -24,7 +24,7 @@ from native_qa import (PACKAGE, SEND, Phone, asked, crash_labels, on_map, other_
 
 ACTIVITY = PACKAGE + '/com.gopluss.tourmapsgo.MainActivity'
 OUT = Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'android-matrix'  # the only folder that is uploaded
-VOICES = sorted(Path(__file__).parent.glob('android_matrix_boro*.wav'))  # four people who call him by his name
+VOICES = sorted(Path(__file__).parent.glob('android_matrix_boro*.wav'))  # four synthetic voices that call him by his name
 PREFERENCES = f'/data/data/{PACKAGE}/shared_prefs/FlutterSharedPreferences.xml'
 LIST = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu!'  # how the app's storage marks a list
 HISTORY = 'flutter.tourmaps.guest.history.v1'
