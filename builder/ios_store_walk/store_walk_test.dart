@@ -52,7 +52,11 @@ Future<void> main() async {
     Handset.noEvent = true;
     Logo.follow();
     runApp(const MyApp());
-    await _StoreTour(walk, store).run();
+    try {
+      await _StoreTour(walk, store).run();
+    } catch (error, stack) {
+      Walk.failed(error, stack, 'walk');
+    }
     await walk.finish();
   }, (error, stack) => Walk.failed(error, stack, 'zone'),
       zoneSpecification: ZoneSpecification(print: (self, parent, zone, line) {
@@ -92,11 +96,11 @@ class _StoreTour {
   }
 
   Future<void> run() async {
-    await walk.until('the places arrive', () {
+    await walk.hope('the places arrive', () {
       final maps = find.byType(TourmapsAppleMap).evaluate();
       return maps.isNotEmpty && (maps.first.widget as TourmapsAppleMap).map.markers.length > 100;
     }, seconds: 90);
-    await walk.until('Boro is on the map', () => walk.seen(_named('BoroMapButton')), seconds: 30);
+    await walk.hope('Boro is on the map', () => walk.seen(_named('BoroMapButton')), seconds: 30);
     await walk.step('mapa', _map);
     await walk.step('boro-saludo', _greeting);
     await walk.step('boro-respuesta', () => _answer('boro-respuesta', '¿Qué es la Torre del Reloj?', 'es'));

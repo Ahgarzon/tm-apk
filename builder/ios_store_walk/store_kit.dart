@@ -379,7 +379,7 @@ class Walk {
     String? problem;
     try {
       await home();
-      await what();
+      await what().timeout(const Duration(minutes: 5));
     } catch (error, stack) {
       problem = '$error\n${'$stack'.split('\n').take(6).join('\n')}';
     }
