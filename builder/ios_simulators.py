@@ -281,11 +281,15 @@ class Phone:
         if not installed():
             must(f'iOS {system} could not be installed', 'system', 'xcodebuild', '-downloadPlatform', 'iOS',
                  '-buildVersion', system, limit=20 * 60)
-        runtime = installed()
-        # Two models may have the same name: only one is for this system.
-        model = next((x['identifier'] for x in runtime['supportedDeviceTypes'] if x['name'] == kind), None)
-        if not model:
-            raise RuntimeError(f'iOS {system} has no {kind}')
+        # Two models may have the same name: only one is for this system. A Mac
+        # that has just started knows the system before it knows its models.
+        started, model = time.monotonic(), None
+        while not model:
+            runtime = installed() or {}
+            model = next((x['identifier'] for x in runtime.get('supportedDeviceTypes', []) if x['name'] == kind), None)
+            if not model and time.monotonic() - started > 180:
+                raise RuntimeError(f'iOS {system} has no {kind}')
+            time.sleep(0 if model else 5)
         self.id = simctl('create', name, model, runtime['identifier']).strip()
         # The keyboard of the phone, not the one of the computer.
         subprocess.run(['defaults', 'write', 'com.apple.iphonesimulator', 'ConnectHardwareKeyboard', '-bool', 'false'])

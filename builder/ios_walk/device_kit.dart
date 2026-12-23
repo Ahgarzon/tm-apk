@@ -288,6 +288,14 @@ class Walk {
 
   Future<void> tap(Finder what) async {
     await until('something to touch: ${what.describeMatch(Plurality.one)}', () => seen(what));
+    // While a screen slides in, a finger waits for it.
+    Offset? before;
+    for (var i = 0; i < 50; i++) {
+      final now = tester.getCenter(what.first);
+      if (now == before) break;
+      before = now;
+      await pause(.15);
+    }
     await tester.tap(what.first, warnIfMissed: false);
     await pause(.25);
   }
@@ -444,6 +452,14 @@ class Ear extends BinaryMessenger {
   static int collisions = 0;
 
   /// From here on there is a microphone that works, and hears what the walk says.
+  static Future<void> pretendToHear() async {
+    // The real one is still open and its end would reach the pretended one. The
+    // app opens another a second after this one closes.
+    await const MethodChannel('plugin.csdcorp.com/speech_to_text').invokeMethod<void>('cancel');
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    pretend = true;
+  }
+
   static bool pretend = false;
   int _turn = 0;
 

@@ -70,6 +70,7 @@ class _Tour {
     final face = _named('_Portrait');
     await walk.tap(walk.seen(face) ? face : _named('TourmapsWakeAccess'));
     await walk.until('the conversation opens', () => _chatting);
+    await walk.pause(.9); // it slides in
   }
 
   Future<void> _toMap() async {
@@ -119,7 +120,7 @@ class _Tour {
     await walk.step('greeting', () async {
       await _open();
       if (_boro) await walk.until('his pictures open', () => walk.boro != null);
-      await walk.pause(1.3);
+      await walk.pause(.4);
       await walk.picture('greeting');
       await walk.pause(3.5);
       await walk.picture('ready');
@@ -259,7 +260,7 @@ class _Tour {
     walk.note('real ear', walk.scene()['status']);
     await walk.picture('real-ear');
     // What follows is what a phone with a microphone would tell.
-    Ear.pretend = true;
+    await Ear.pretendToHear();
     await touch();
     await walk.until('he listens', () => says('Te escucho'));
     await walk.pause(.8);
