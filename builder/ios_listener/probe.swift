@@ -43,20 +43,23 @@ final class Messenger: FlutterBinaryMessenger {}
             if event["type"] as? String == "ready" { self?.ready += 1 }
             say("listener", event)
         }
-        ask("configure", ["locale": "es-CO", "wakeOnly": true])
-        await waits()
+        let alone = Bundle.main.bundleIdentifier!.hasSuffix("none")
+        if !alone {
+            ask("configure", ["locale": "es-CO", "wakeOnly": true])
+            await waits()
+        }
         await rest(36)
         await guide.seek(to: .zero)
         guide.playImmediately(atRate: 1)
         await rest(1)
-        for event in ["open", "closed", "again"] {
+        for event in alone ? ["open"] : ["open", "closed", "again"] {
             if event == "closed" { ask("stop") }
             if event == "again" { await waits() }
             await rest(1)
             let route = AVAudioSession.sharedInstance().currentRoute
             say("during", ["event": event, "guide": guide.currentTime().seconds, "volume": AVAudioSession.sharedInstance().outputVolume,
                            "out": route.outputs.map { $0.portType.rawValue }, "in": route.inputs.map { $0.portType.rawValue }])
-            await rest(3)
+            await rest(event == "open" ? 10 : 3)
             say("after", ["event": event, "guide": guide.currentTime().seconds])
         }
         guide.pause()

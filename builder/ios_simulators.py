@@ -561,7 +561,7 @@ def told(log):
     return [json.loads(x) for x in log.read_text(encoding='utf-8', errors='replace').splitlines() if x.startswith('{"at":')]
 
 
-VARIANTS = {'old': '[.defaultToSpeaker, .allowBluetooth]', 'new': '[.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]'}
+VARIANTS = {'new': '[.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]', 'none': '[.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]'}
 
 
 def waits(kind, system):
@@ -601,21 +601,34 @@ def waits(kind, system):
             log = phone.private / f'{name}-{turn}.log'
             started = time.monotonic()
             simctl('launch', f'--stdout={log}', f'--stderr={log}', phone.id, f'com.tourmapsgo.{name}')
-            while '"leave"' not in log.read_text(encoding='utf-8', errors='replace') and time.monotonic() - started < 120:
-                time.sleep(.5)
+            second, words = None, ''
+            while '"leave"' not in words and time.monotonic() - started < 120:
+                words = log.read_text(encoding='utf-8', errors='replace')
+                if not second and '"event":"open"' in words:
+                    (phone.private / f'second-{name}-{turn}').mkdir()
+                    second = listen(phone.private / f'second-{name}-{turn}')
+                time.sleep(.2)
+            if second:
+                second.send_signal(signal.SIGINT)
+                second.wait(30)
             simctl('terminate', phone.id, f'com.tourmapsgo.{name}')
             time.sleep(1)
     ear.send_signal(signal.SIGINT)
     ear.wait(30)
-    quiet('listener/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '14m', '--style', 'compact',
+    quiet('listener/system', 'xcrun', 'simctl', 'spawn', phone.id, 'log', 'show', '--last', '16m', '--style', 'compact',
           '--predicate', 'subsystem == "com.apple.coreaudio" or subsystem == "com.apple.avfaudio" or subsystem == "com.apple.coremedia"', limit=300)
     for name in VARIANTS:
         for turn in range(4):
             app, when = told(phone.private / f'{name}-{turn}.log'), {}
             for x in app:
                 when.setdefault(x.get('event'), {})[x['what']] = x
-            print(f'{name:<8} {turn}', *(f'{event}: silent ' + (f'{silence(phone.private, when[event]["during"]["at"], when[event]["after"]["at"]):.2f}'
-                  if when.get(event, {}).get('after') else '-') + ' of 3 s |' for event in ('open', 'closed', 'again')))
+            other = phone.private / f'second-{name}-{turn}'
+            if not when.get('open', {}).get('after') or not (other / 'sound.txt').is_file():
+                print(f'{name:<8} {turn} not seen')
+                continue
+            since, until = max(when['open']['during']['at'], float((other / 'sound.txt').read_text()) + .3), when['open']['after']['at']
+            print(f'{name:<8} {turn} open for {until - since:.1f} s: the first recorder silent {silence(phone.private, since, until):.2f} s, '
+                  f'the second {silence(other, since, until):.2f} s')
     return 0
 
 
