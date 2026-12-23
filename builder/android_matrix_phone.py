@@ -69,7 +69,8 @@ def turn_on(device, env):
     emulator = subprocess.Popen(
         [str(Path(env['ANDROID_HOME']) / 'emulator/emulator'), '-avd', 'matrix', '-port', '5584', '-grpc', '8554',
          '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-wipe-data', '-gpu', 'swiftshader_indirect',
-         '-memory', str(device['memory']), '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on'],
+         '-memory', str(device['memory']), '-cores', '2' if device['memory'] == 2048 else '4', '-accel', 'on',
+         *(['-feature', '-VirtioSndCard'] if device['api'] >= 35 else [])],
         env=env, stdout=(b.LOG / 'emulator.log').open('ab'), stderr=subprocess.STDOUT)
     adb = [str(Path(env['ANDROID_HOME']) / 'platform-tools/adb'), '-s', 'emulator-5584']
     b.run('adb-wait', [*adb, 'wait-for-device'], env=env, timeout=240)
@@ -363,6 +364,8 @@ def answers_to_his_name(visit, check):
             visit.picture(check)
             return visit.told(check, True, f'a la {number}.ª vez')
     print('Matrix: seconds that the phone took to hear each voice: '+', '.join(took), flush=True)
+    if 'pcm_readi failed' in visit.phone.shell('logcat -d -b main -t 3000'):
+        return visit.told(check, None, 'el micrófono de este emulador falla solo')
     return visit.told(check, missed, 'no respondió')
 
 
@@ -392,7 +395,12 @@ def call_by_name(visit):
 
 def turn(visit, sideways):
     visit.phone.shell(f'settings put system user_rotation {int(sideways)}')
-    time.sleep(6)
+    for _ in range(15):
+        time.sleep(1)
+        width, height = (int.from_bytes(visit.phone.picture()[at:at+4], 'big') for at in (16, 20))
+        if width != height and (width > height) == sideways:
+            return time.sleep(3)
+    raise RuntimeError('The phone did not turn')
 
 
 def first_visit(visit, apk):
@@ -414,8 +422,10 @@ def first_visit(visit, apk):
         nodes = phone.look()
         visit.picture('mapa')
         portrait, bar = on_map(nodes, visit.guide)
-        if not (portrait if visit.guide == 'Boro' else bar):
+        small = height < 600  # there he gives his place on the map to the other buttons
+        if not (portrait if visit.guide == 'Boro' and not small else bar):
             raise RuntimeError('The guide is not on the map')
+        visit.told('en-el-mapa', True, '' if portrait or visit.guide != 'Boro' else 'solo en la barra: en este mapa no cabe')
         under = covered(nodes, visit.guide, width)
         visit.told('controles-libres', not under, ', '.join(under))
     visit.result['memory_map'] = visit.memory()
@@ -615,6 +625,7 @@ def whole_visit(name, device, plan, env, apks, *asides):
         first_visit(visit, apks['candidate'])
         update(visit, apks['public'], apks['candidate'])
         if name.startswith(('android-15', 'android-13')):  # trial of the check that the public road makes
+            phone.close()  # Android only lets one reader look at the screen
             phone.shell('pm clear '+PACKAGE)
             visit.launch()
             b.guide_present(phone.adb, env, ACTIVITY, 'store')
