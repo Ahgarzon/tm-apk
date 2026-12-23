@@ -1,9 +1,16 @@
 """Bounded ADB probes; public errors are fixed labels, never private output."""
+from collections import namedtuple
+import json
+from pathlib import Path
+import queue
 import subprocess
+import threading
 import time
 import re
 
 from diagnostics import failure_category
+
+PACKAGE = 'com.gopluss.tourmapsgo'
 
 
 def crash_labels(private_output):
@@ -53,8 +60,9 @@ def crash_labels(private_output):
 def target_crash_output(private_output):
     """Crash buffer only: retain blocks belonging to this fixed application."""
     blocks = re.split(r'(?=\S+\s+\S+\s+\d+\s+\d+\s+\S\s+AndroidRuntime: FATAL EXCEPTION)', private_output)
+    # The last form is how Android 11 and older name the process of a native crash.
     return '\n'.join(x for x in blocks if re.search(
-        r'(?:Process:|Cmdline:)\s+com\.gopluss\.tourmapsgo(?:,|\s|$)', x))
+        r'(?:Process:|Cmdline:|>>>)\s+com\.gopluss\.tourmapsgo(?:,|\s|$)', x))
 
 
 def assert_no_target_crash(adb, env):
@@ -152,3 +160,200 @@ def wait_until_booted(adb, env, emulator, timeout=240):
             category = 'adb-command-timeout'
         time.sleep(min(2, max(0, until-time.monotonic())))
     raise RuntimeError('Native boot failed ['+category+']; no untested publication')
+
+
+# ---- The guide, as a visitor finds him ----
+
+class Node(namedtuple('Node', 'window kind package id text about hint tip enabled checked touch box')):
+    """Something on the screen that can be read or touched."""
+    __slots__ = ()
+
+    @property
+    def label(self):
+        return self.about or self.text or self.tip or self.hint
+
+    @property
+    def x(self):
+        return (self.box[0]+self.box[2])//2
+
+    @property
+    def y(self):
+        return (self.box[1]+self.box[3])//2
+
+
+ALLOW = ('permission_allow_foreground_only_button', 'permission_allow_button', 'permission_allow_one_time_button')
+REFUSE = ('permission_deny_button', 'permission_deny_and_dont_ask_again_button',
+          'permission_no_upgrade_button', 'permission_no_upgrade_and_dont_ask_again_button')
+FIRST_RUN = {'ACEPTAR Y CONTINUAR': 'privacy-accepted', 'ENTENDIDO': 'zone-notice-closed'}
+SYSTEM = {'android:id/aerr_wait': 'not-responding-dialog', 'android:id/aerr_close': 'crash-dialog'}
+
+
+def asked(nodes, accept=True):
+    """What stands in front of the map and what a visitor presses, with a fixed word for it."""
+    for wanted in ALLOW if accept else REFUSE:
+        for node in nodes:
+            if node.id.endswith(':id/'+wanted):
+                return 'permission-'+('accepted' if accept else 'refused'), node
+    for node in nodes:
+        if node.id in SYSTEM:
+            return SYSTEM[node.id], node
+        if node.package == 'com.google.android.gms' and node.id == ('android:id/button1' if accept else 'android:id/button2'):
+            return 'google-location-'+('accepted' if accept else 'refused'), node
+    ours = [node for node in nodes if node.package == PACKAGE and node.enabled]
+    for node in ours:
+        if node.label in FIRST_RUN:
+            return FIRST_RUN[node.label], node
+    for node in ours:
+        if node.kind == 'CheckBox' and not node.checked:
+            return 'privacy-read', node
+    return None
+
+
+def on_map(nodes, guide):
+    """His ways in: the portrait over the map, which only Boro has, and his place in the bottom bar."""
+    ours = [node for node in nodes if node.package == PACKAGE]
+    return ([node for node in ours if node.label.startswith(guide+'. ')],
+            [node for node in ours if node.label.startswith(guide+' · ')])
+
+
+def writing_field(nodes, guide):
+    """Where the visitor writes to him. The map has a search field too, but it also has the bottom bar."""
+    if any(on_map(nodes, guide)):
+        return None
+    return next((node for node in nodes if node.kind == 'EditText' and node.package == PACKAGE), None)
+
+
+def other_name(nodes, guide):
+    """Texts of the app that still call him Jarvis."""
+    return [node.label for node in nodes if node.package == PACKAGE and guide != 'Jarvis'
+            and 'jarvis' in ' '.join((node.about, node.text, node.tip, node.hint)).lower()]
+
+
+def screen_reader(env, folder):
+    """The small program that reads a screen in movement, compiled for the emulator."""
+    sdk, java = Path(env['ANDROID_HOME']), Path(env['JAVA_HOME']) / 'bin'
+    library, jar = sdk / 'platforms/android-36/android.jar', Path(folder) / 'look.jar'
+    for args in ([java / 'javac', '-nowarn', '-source', '8', '-target', '8', '-cp', library, '-d', folder,
+                  Path(__file__).with_name('android_matrix_look.java')],
+                 [sdk / 'build-tools/36.0.0/d8', '--lib', library, '--min-api', '24', '--output', jar,
+                  Path(folder) / 'Look.class']):
+        if subprocess.run([str(x) for x in args], env=env, capture_output=True, timeout=120).returncode:
+            raise RuntimeError('Screen reader could not be compiled')
+    return jar
+
+
+class Phone:
+    """The disposable emulator. What it shows and logs is read in memory and never printed."""
+    READER = 'CLASSPATH=/data/local/tmp/look.jar:/system/framework/uiautomator.jar app_process /system/bin Look'
+
+    def __init__(self, adb, env, reader):
+        self.adb, self.env, self.eyes, self.lines = [str(x) for x in adb], env, None, None
+        self.ask('push', str(reader), '/data/local/tmp/look.jar')
+
+    def ask(self, *args, timeout=60):
+        """Its answer, or nothing: a slow emulator is not a broken app."""
+        try:
+            return subprocess.run([*self.adb, *args], env=self.env, capture_output=True, timeout=timeout).stdout
+        except subprocess.TimeoutExpired:
+            return b''
+
+    def shell(self, command, timeout=60):
+        return self.ask('shell', command, timeout=timeout).decode('utf-8', 'replace').strip()
+
+    def stand_in_popayan(self):
+        self.ask('emu', 'geo', 'fix', '-76.6064', '2.4419')  # longitude first
+
+    def _open_eyes(self):
+        self.close()
+        self.eyes = subprocess.Popen([*self.adb, 'shell', self.READER], env=self.env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.lines = queue.Queue()
+
+        def listen(stream, lines):
+            for line in stream:
+                if line.startswith(b'['):
+                    lines.put(line)
+            lines.put(b'')
+        threading.Thread(target=listen, args=(self.eyes.stdout, self.lines), daemon=True).start()
+
+    def close(self):
+        if self.eyes and self.eyes.poll() is None:
+            self.eyes.kill()
+        self.eyes = None
+
+    def look(self):
+        """What can be read and touched now, the window in front first. Nothing if it cannot be read."""
+        for _ in range(2):
+            if not self.eyes or self.eyes.poll() is not None:
+                self._open_eyes()
+            try:
+                self.eyes.stdin.write(b'\n')
+                self.eyes.stdin.flush()
+                rows = json.loads(self.lines.get(timeout=25))
+                return [Node(**{**row, 'box': tuple(row['box'])}) for row in rows]
+            except (OSError, ValueError, queue.Empty):
+                self.close()
+        return []
+
+    def until(self, test, seconds, pause=1.0):
+        """The first useful answer of a test about the screen, or the last useless one."""
+        limit = time.monotonic()+seconds
+        while True:
+            found = test(self.look())
+            if found or time.monotonic() >= limit:
+                return found
+            time.sleep(pause)
+
+    def tap(self, node):
+        self.ask('shell', 'input', 'tap', str(node.x), str(node.y))
+
+    def picture(self):
+        """The screen as PNG, or nothing when it did not arrive whole."""
+        image = self.ask('exec-out', 'screencap', '-p')
+        return image if image.startswith(b'\x89PNG\r\n\x1a\n') and image.endswith(b'IEND\xaeB`\x82') else b''
+
+
+def reach_map(phone, guide, accept=True, fresh=True, limit=240, calm=10):
+    """Answers what a visitor is asked until only the map and the guide are left. Returns fixed words for it all."""
+    met, begun = [], time.monotonic()
+    quiet = begun
+    away = 0
+    while (now := time.monotonic()) < begun+limit:
+        phone.stand_in_popayan()
+        nodes = phone.look()
+        question = asked(nodes, accept)
+        ours = any(node.package == PACKAGE for node in nodes)
+        away = 0 if ours or question or not nodes else away+1
+        if question:
+            met.append(question[0])
+            phone.tap(question[1])
+            quiet = now
+        elif away >= 4:  # a page of the settings or the browser in front of the app
+            met.append('another-app-closed')
+            phone.ask('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+            away, quiet = 0, now
+        elif not any(on_map(nodes, guide)):
+            quiet = now
+        # The privacy notice of a new visitor arrives late, on top of a map that already looks ready.
+        elif now-quiet >= calm and (not fresh or 'privacy-accepted' in met or now-begun >= 90):
+            return met
+        time.sleep(1.5)
+    raise RuntimeError('The guide is not on the map')
+
+
+def meet_guide(phone, guide):
+    """The least that every published build proves: he is on the map, opens, and only has one name."""
+    met = reach_map(phone, guide)
+    nodes = phone.look()
+    portrait, bar = on_map(nodes, guide)
+    if not (portrait if guide == 'Boro' else bar):
+        raise RuntimeError('The guide is not on the map')
+    wrong = other_name(nodes, guide)
+    phone.tap((portrait or bar)[0])
+    if not phone.until(lambda now: writing_field(now, guide), 45):
+        raise RuntimeError('The chat of the guide did not open')
+    time.sleep(3)
+    nodes = phone.look()
+    if wrong or other_name(nodes, guide):
+        raise RuntimeError('The app still calls its guide Jarvis')
+    return met

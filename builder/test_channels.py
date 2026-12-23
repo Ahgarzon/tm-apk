@@ -1,7 +1,10 @@
+import os
 import unittest
 import tempfile
 import json
 from pathlib import Path
+from unittest.mock import patch
+import build
 from channels import CHANNELS, identity, next_number, version_name, verified_pair
 from source_gate import verify_dedicated_api_source
 from realtime_config import android_realtime_defines
@@ -73,9 +76,27 @@ class Channels(unittest.TestCase):
         self.assertIn("'native_permission_policy': 'passed'", code)
 
     def test_release_uses_the_dedicated_api_instead_of_a_legacy_default(self):
-        code = (Path(__file__).parent / 'build.py').read_text()
-        command = code[code.index("run('apk-build'"):code.index("SOURCE_DIR, env)", code.index("run('apk-build'"))]
-        self.assertIn('--dart-define=TOURMAPS_API_BASE_URL=https://tourmaps-api-62-171-153-218.sslip.io', command)
+        for name, step in (('build.py', "run('apk-build'"), ('build_store_bundle.py', "run('store-bundle-build'")):
+            code = (Path(__file__).parent / name).read_text(encoding='utf-8')
+            command = code[code.index(step):code.index('SOURCE_DIR,', code.index(step))]
+            self.assertIn('app_defines()', command, name)
+        self.assertIn('--dart-define=TOURMAPS_API_BASE_URL=https://tourmaps-api-62-171-153-218.sslip.io',
+                      build.app_defines())
+
+    def test_boro_is_the_guide_and_jarvis_comes_back_only_when_asked(self):
+        with patch.dict(os.environ):
+            os.environ.pop('TOURMAPS_GUIDE', None)
+            self.assertIn('--dart-define=TOURMAPS_BORO=true', build.app_defines())
+            os.environ['TOURMAPS_GUIDE'] = 'Jarvis'
+            self.assertIn('--dart-define=TOURMAPS_BORO=false', build.app_defines())
+            os.environ['TOURMAPS_GUIDE'] = 'Nadia'
+            with self.assertRaises(ValueError):
+                build.app_defines()
+
+    def test_no_build_is_kept_without_the_guide_on_the_map(self):
+        code = (Path(__file__).parent / 'build.py').read_text(encoding='utf-8')
+        smoke = code[code.index('def native_smoke('):code.index('def list_releases(')]
+        self.assertLess(smoke.index('guide_present(adb, env, activity, channel)'), smoke.index("'native_runtime_smoke': True"))
 
     def test_release_rejects_source_that_ignores_the_https_setting(self):
         with tempfile.TemporaryDirectory() as folder:

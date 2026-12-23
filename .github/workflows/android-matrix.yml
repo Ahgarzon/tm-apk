@@ -1,0 +1,189 @@
+name: TourMaps on many Android phones
+# Emulators on free runners. It publishes nothing: no release, no store, no messages.
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Exact commit of the private app (any branch). Empty when one of the next options is used
+        required: false
+        type: string
+      guide:
+        description: Who has to be on the map
+        required: true
+        default: Boro
+        type: choice
+        options: [Boro, Jarvis]
+      question:
+        description: Ask one real question on each phone (it uses the public assistant)
+        required: true
+        default: true
+        type: boolean
+      devices:
+        description: Names of the phones separated by spaces. Empty for all of them
+        required: false
+        type: string
+      update_from:
+        description: Number of the public version that has to be updated
+        required: true
+        default: '95'
+        type: string
+      apk_run:
+        description: Use the APKs of an earlier run (up to 3 days old) instead of compiling
+        required: false
+        type: string
+      published_candidate:
+        description: Or test an APK already published, by its public tag (for example descarga-android-96)
+        required: false
+        type: string
+      published_public:
+        description: And the tag of the earlier public APK that it updates (for example descarga-android-94)
+        required: false
+        type: string
+  push:
+    # Before the workflow is in main it cannot be started by hand.
+    branches: ['claude/boro-publico-*']
+    paths: [builder/requests/android-matrix.json]
+permissions:
+  contents: read
+concurrency:
+  group: tourmaps-android-matrix-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  plan:
+    if: github.actor_id == '114458437'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      devices: ${{ steps.plan.outputs.devices }}
+      build: ${{ steps.plan.outputs.build }}
+      sealed: ${{ steps.plan.outputs.sealed }}
+      apk_run: ${{ steps.plan.outputs.apk_run }}
+    steps:
+      - name: Read only this public builder at this exact revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          python3 -m unittest discover -s builder -p 'test_android_matrix.py'
+      - name: Check the request
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ toJSON(inputs) }}
+        run: python3 builder/android_matrix.py plan
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      # The bundle of the public version is kept in a draft, which only a writer can read.
+      contents: write
+    env:
+      SEALED: ${{ github.workspace }}/sealed
+    steps:
+      - name: Read only this public builder at this exact revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Compile the app and prepare the public version it updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+          TOURMAPS_SOURCE_SSH_KEY: ${{ secrets.TOURMAPS_SOURCE_SSH_KEY }}
+          TOURMAPS_FIREBASE_ANDROID_JSON: ${{ secrets.TOURMAPS_FIREBASE_ANDROID_JSON }}
+          TOURMAPS_MAPS_ANDROID_KEY: ${{ secrets.TOURMAPS_MAPS_ANDROID_KEY }}
+          TOURMAPS_PILOT_KEYSTORE_B64: ${{ secrets.TOURMAPS_PILOT_KEYSTORE_B64 }}
+        run: python3 builder/android_matrix.py build
+      - name: Hand the sealed APKs to the phones
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sealed-apks
+          path: ${{ env.SEALED }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+  phone:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.plan.outputs.build == 'false') }}
+    name: ${{ matrix.device }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        device: ${{ fromJSON(needs.plan.outputs.devices) }}
+    env:
+      SEALED: ${{ github.workspace }}/sealed
+    steps:
+      - name: Read only this public builder at this exact revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Get the sealed APKs
+        if: needs.plan.outputs.sealed == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sealed-apks
+          path: ${{ env.SEALED }}
+          run-id: ${{ needs.plan.outputs.apk_run }}
+          github-token: ${{ github.token }}
+      - name: Use the app on this phone
+        env:
+          DEVICE: ${{ matrix.device }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+          TOURMAPS_PILOT_KEYSTORE_B64: ${{ secrets.TOURMAPS_PILOT_KEYSTORE_B64 }}
+        run: python3 builder/android_matrix_phone.py
+      - name: Keep the pictures and the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-${{ matrix.device }}
+          path: ${{ runner.temp }}/android-matrix
+          if-no-files-found: warn
+          retention-days: 3
+  table:
+    needs: [plan, phone]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.phone.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ github.workspace }}/results
+    steps:
+      - name: Read only this public builder at this exact revision
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/Ahgarzon/tm-apk.git
+          git fetch --quiet --depth=1 origin "$BUILDER_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Get the results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: android-*
+          path: ${{ env.RESULTS }}
+      - name: Write the table
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: python3 builder/android_matrix.py table

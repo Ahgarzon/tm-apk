@@ -129,14 +129,42 @@ class Reports(unittest.TestCase):
         report = app_tests.flutter_report(events(
             suite(0, '/w/test/a_test.dart'), started(1, 'loading /w/test/a_test.dart'), ended(1, hidden=True),
             started(2, 'works'), ended(2), started(3, 'later'), ended(3, skipped=True), started(4, 'breaks'),
-            {'type': 'print', 'testID': 4, 'message': 'noise\n══╡ EXCEPTION ╞══\nExpected: 1\nActual: 2'},
+            {'type': 'print', 'testID': 4, 'message': 'noise\n══╡ EXCEPTION ╞══\nExpected: 1'},
             {'type': 'error', 'testID': 4, 'error': 'Test failed. See exception logs above.', 'stackTrace': ''},
             ended(4, 'error'), {'type': 'done', 'success': False}), '/w/')
         self.assertEqual((report['passed'], report['failed'], report['skipped'], report['files'], report['complete']),
                          (1, 1, 1, 1, True))
         failure = report['failures'][0]
         self.assertEqual((failure['name'], failure['file'], failure['line']), ('breaks', 'test/a_test.dart', 12))
-        self.assertEqual(app_tests.explanation(failure), ['══╡ EXCEPTION ╞══', 'Expected: 1', 'Actual: 2'])
+        self.assertEqual(app_tests.explanation(failure), ['Expected: 1'])
+
+    def test_the_explanation_is_the_cause_and_our_own_lines(self):
+        block = """══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞═════════
+The following TestFailure was thrown running a test:
+Expected: exactly one matching candidate
+  Actual: <Found 0 widgets with text "Hola": []>
+
+When the exception was thrown, this was the stack:
+#0      Iterable.single (dart:core/iterable.dart:694:25)
+#1      WidgetController.element (package:flutter_test/src/controller.dart:888:30)
+#4      main.<anonymous closure> (file:///home/runner/work/_temp/app-tests/source/test/map_test.dart:245:18)
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+This was caught by the test expectation on the following line:
+  file:///home/runner/work/_temp/app-tests/source/test/map_test.dart line 245
+The test description was:
+  greets
+═════════════════════════════════════════════
+"""
+        failure = {'name': 'chat greets', 'printed': 'app noise\n' + block + 'Warning: more noise', 'why': 'See exception logs above.'}
+        expected = ['Expected: exactly one matching candidate', '  Actual: <Found 0 widgets with text "Hola": []>',
+                    '#4      main.<anonymous closure> (test/map_test.dart:245:18)']
+        self.assertEqual(app_tests.explanation(failure), expected)
+        self.assertEqual(app_tests.explanation({**failure, 'printed': block * 3}), [*expected, '(and 2 more exceptions)'])
+        plain = {'name': 'adds', 'why': 'Expected: <2>\n  Actual: <1>\npackage:matcher  expect\ntest/a_test.dart 9:5  main.<fn>\n'
+                                        '===== asynchronous gap ====\ndart:async  _run\n' + 'more\n' * 40}
+        self.assertEqual(app_tests.explanation(plain)[:3], ['Expected: <2>', '  Actual: <1>', 'test/a_test.dart 9:5  main.<fn>'])
+        self.assertEqual(app_tests.explanation(plain)[-1], '... 31 more lines')
 
     def test_a_file_that_does_not_compile_and_a_late_error_are_failures(self):
         report = app_tests.flutter_report(events(
@@ -211,17 +239,54 @@ class Summary(unittest.TestCase):
     def test_all_good_failed_and_incomplete(self):
         lines, code = app_tests.summary(self.results())
         self.assertEqual(code, 0)
-        self.assertIn('TOTAL 63 passed, 0 failed, 0 skipped; 12 of 12 Flutter test files', lines)
+        self.assertIn('FLUTTER 60 passed, 0 failed, 0 skipped, 12 of 12 test files', lines)
+        self.assertIn('THE REST 3 passed, 0 failed, 0 skipped', lines)
+        self.assertEqual(app_tests.summary(self.results(), asked=COMMIT)[1], 0)
+        self.assertEqual(app_tests.summary(self.results(), asked='b' * 40)[1], 2)
         failure = {'name': 'breaks', 'file': 'test/a_test.dart', 'line': 7, 'printed': '', 'why': 'Expected: 1'}
         lines, code = app_tests.summary(self.results(failed=1, failures=[failure]))
         self.assertEqual(code, 1)
-        self.assertIn('1) test/a_test.dart:7  breaks  (part 1)', lines)
+        self.assertEqual(lines[-3:], ['test/a_test.dart', '  FAILED breaks (line 7)', '      Expected: 1'])
         self.assertEqual(app_tests.summary(self.results()[1:])[1], 2)
         self.assertEqual(app_tests.summary(self.results(files=1))[1], 2)
         self.assertEqual(app_tests.summary(self.results(complete=False))[1], 2)
         mixed = self.results()
         mixed[3]['commit'] = 'b' * 40
         self.assertEqual(app_tests.summary(mixed)[1], 2)
+
+
+class Ask(unittest.TestCase):
+    def ask(self, commit, pushed=True, says='https://github.com/Ahgarzon/tm-apk/actions/runs/8'):
+        """The answer and what it ran on this PC, with GitHub and Git replaced."""
+        ran = []
+
+        def local(*args):
+            ran.append(' '.join(args))
+            if args[1] == 'api' and not pushed:
+                raise RuntimeError('gh: No commit found for SHA')
+            return {'branch': 'a-branch', 'workflow': says}.get(args[1], '')
+
+        with mock.patch.object(app_tests, 'local', local), mock.patch.object(app_tests.time, 'sleep'), \
+                mock.patch.object(app_tests, 'private_key'), mock.patch.object(app_tests, 'read', lambda *args: args):
+            try:
+                return app_tests.ask(commit), ran
+            except RuntimeError as error:
+                return str(error), ran
+
+    def test_starts_by_hand_and_reads_exactly_that_run_and_commit(self):
+        answer, ran = self.ask(COMMIT)
+        self.assertEqual(answer, ('8', COMMIT))
+        self.assertEqual(ran[-1], f'gh workflow run app-tests.yml --ref a-branch -f source_commit={COMMIT} --repo Ahgarzon/tm-apk')
+
+    def test_a_commit_that_is_not_there_starts_nothing(self):
+        for commit, pushed, reason in ((COMMIT, False, 'push its branch first'), ('main', True, 'full SHA'), ('a' * 39, True, 'full SHA')):
+            answer, ran = self.ask(commit, pushed)
+            self.assertIn(reason, answer)
+            self.assertEqual('push its branch first' in answer, not pushed)
+            self.assertFalse([line for line in ran if 'workflow run' in line])
+
+    def test_never_guesses_which_run_is_mine(self):
+        self.assertIn('does not say which one', self.ask(COMMIT, says='')[0])
 
 
 @unittest.skipUnless(shutil.which('openssl'), 'needs openssl')

@@ -1,0 +1,256 @@
+import array
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import android_matrix as matrix
+import android_matrix_phone as driver
+import native_qa
+from native_qa import Node, PACKAGE
+
+HERE = Path(__file__).parent
+WORKFLOW = (HERE.parent / '.github/workflows/android-matrix.yml').read_text(encoding='utf-8')
+OWNER = {'GITHUB_ACTOR_ID': matrix.OWNER_ID, 'GITHUB_REPOSITORY': 'Ahgarzon/tm-apk'}
+COMMIT = {'source_commit': 'a'*40}
+
+
+def node(label='', box=(0, 0, 100, 100), kind='View', package=PACKAGE, id='', text='', tip='', hint='',
+         enabled=True, checked=False, touch=True, window=1):
+    return Node(window, kind, package, id, text, label, hint, tip, enabled, checked, touch, box)
+
+
+PORTRAIT = node('Boro. Toca a Boro y pregúntale lo que quieras', (590, 1000, 798, 1224))
+BAR = node('Boro · Escuchando\nBoro\nEscuchando', (300, 1700, 400, 1800))
+MAP = [node('Taxi', (10, 1500, 110, 1600)), PORTRAIT, BAR]
+CHAT = [node('Volver', (10, 50, 110, 150)), node(kind='EditText', hint='Pregúntale a Boro', box=(100, 1700, 600, 1790)),
+        node(tip='Enviar', box=(620, 1700, 716, 1790))]
+PRIVACY = [node(kind='CheckBox', box=(50, 900, 100, 950)), node('ACEPTAR Y CONTINUAR', enabled=False)]
+ACCEPTED = [node(kind='CheckBox', checked=True), node('ACEPTAR Y CONTINUAR')]
+
+
+def dialog(name, package='com.google.android.permissioncontroller'):
+    return node(name, package=package, id='com.android.permissioncontroller:id/'+name, kind='Button')
+
+
+class FakePhone:
+    """Shows one screen after another; the last one stays until something is touched. Its clock runs only when
+    somebody looks or waits."""
+
+    def __init__(self, *screens, touched=None):
+        self.screens, self.after, self.touched, self.now = list(screens), touched, [], 0
+
+    def look(self):
+        self.now += 1
+        return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
+
+    def until(self, test, seconds, pause=1.0):
+        for _ in range(int(seconds)):
+            if found := test(self.look()):
+                return found
+
+    def tap(self, node):
+        self.touched.append(node.label or node.kind)
+        self.screens = [self.after] if self.after else self.screens
+
+    def ask(self, *args, **_):
+        self.touched.append(args[-1])
+        return b''
+
+    def stand_in_popayan(self):
+        pass
+
+    def __enter__(self):
+        self.clock = patch.multiple(native_qa.time, monotonic=lambda: self.now, sleep=self.wait)
+        self.clock.start()
+        return self
+
+    def wait(self, seconds):
+        self.now += seconds
+
+    def __exit__(self, *_):
+        self.clock.stop()
+
+
+class Request(unittest.TestCase):
+    def test_only_the_owner_asks_and_for_one_thing(self):
+        plan = matrix.check_request(OWNER, COMMIT)
+        self.assertEqual((plan['guide'], plan['question'], plan['update_from'], plan['devices']),
+                         ('Boro', True, 95, list(matrix.DEVICES)))
+        for environ in ({**OWNER, 'GITHUB_ACTOR_ID': '1'}, {**OWNER, 'GITHUB_REPOSITORY': 'other/tm-apk'}, {}):
+            with self.subTest(environ=environ), self.assertRaises(ValueError):
+                matrix.check_request(environ, COMMIT)
+        for asked in ({}, {'source_commit': 'a'*39}, {**COMMIT, 'apk_run': '123456'}, {'apk_run': '12; rm'},
+                      {'published_candidate': 'descarga-android-96'}, {**COMMIT, 'guide': 'Nadia'},
+                      {**COMMIT, 'devices': 'android-5'}, {**COMMIT, 'update_from': '../1'}, {**COMMIT, 'other': 1},
+                      {'published_candidate': 'a/../../b', 'published_public': 'descarga-android-94'}):
+            with self.subTest(asked=asked), self.assertRaises(ValueError):
+                matrix.check_request(OWNER, asked)
+
+    def test_the_request_kept_in_the_repository_is_valid(self):
+        matrix.check_request(OWNER, json.loads(matrix.REQUEST.read_text(encoding='utf-8')))
+
+    def test_the_phones_cover_what_was_asked(self):
+        phones = matrix.DEVICES.values()
+        self.assertEqual({row['api'] for row in phones}, {24, 26, 28, 30, 31, 33, 34, 35, 36})
+        self.assertIn(320, {row['width'] for row in phones})
+        self.assertTrue(any(row['width'] >= 600 for row in phones))
+        for name, values in (('accept', {True, False}), ('dark', {True, False}), ('language', {'es-CO', 'en-US', 'fr-FR'})):
+            self.assertEqual({row[name] for row in phones}, values)
+        self.assertTrue(any(row['memory'] == 2048 for row in phones) and any(row['letters'] > 1 for row in phones))
+        for row in phones:
+            self.assertRegex(row['question'], r'^[A-Za-z ]+$')  # what `input text` can type
+
+    def test_the_workflow_is_free_bounded_and_keeps_its_secrets(self):
+        self.assertIn('max-parallel: 8', WORKFLOW)
+        self.assertEqual(set(re.findall(r'runs-on: (\S+)', WORKFLOW)), {'ubuntu-24.04'})
+        self.assertIn("github.actor_id == '"+matrix.OWNER_ID+"'", WORKFLOW)
+        self.assertEqual(set(re.findall(r'retention-days: (\d+)', WORKFLOW)), {'3'})
+        for action in re.findall(r'uses: (\S+)', WORKFLOW):
+            self.assertRegex(action, r'@[0-9a-f]{40}$')
+        self.assertNotIn('ORIGINAL_SIGNING', WORKFLOW)
+        self.assertNotIn('secrets.', WORKFLOW[WORKFLOW.index('\n  table:'):])
+        self.assertNotIn('${{ inputs.', WORKFLOW)  # what somebody writes never becomes a command
+
+
+class Sealing(unittest.TestCase):
+    def test_another_run_has_another_key(self):
+        self.assertNotEqual(matrix.sealing_key('secret', '1'), matrix.sealing_key('secret', '2'))
+        for secret, run in (('', '1'), ('secret', '1; ls')):
+            with self.assertRaises(ValueError):
+                matrix.sealing_key(secret, run)
+
+    def test_the_apk_comes_back_whole_and_only_with_its_key(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plain, sealed, back = (Path(folder) / name for name in ('a', 'b', 'c'))
+            plain.write_bytes(os.urandom(5000))
+            matrix.seal(plain, sealed, 'one')
+            matrix.open_sealed(sealed, back, 'one')
+            self.assertEqual(plain.read_bytes(), back.read_bytes())
+            self.assertNotIn(plain.read_bytes()[:64], sealed.read_bytes())
+            try:
+                matrix.open_sealed(sealed, back, 'two')
+            except ValueError:
+                pass
+            else:  # one wrong key in 256 ends well for openssl, with other bytes
+                self.assertNotEqual(plain.read_bytes(), back.read_bytes())
+
+
+class Screens(unittest.TestCase):
+    def test_every_permission_is_answered_as_that_phone_says(self):
+        both = [dialog('permission_deny_button'), dialog('permission_allow_foreground_only_button'),
+                dialog('permission_allow_one_time_button')]
+        self.assertEqual(native_qa.asked(both, True), ('permission-accepted', both[1]))
+        self.assertEqual(native_qa.asked(both, False), ('permission-refused', both[0]))
+        google = node('OK', package='com.google.android.gms', id='android:id/button1')
+        self.assertEqual(native_qa.asked([google], True)[0], 'google-location-accepted')
+        self.assertIsNone(native_qa.asked([google], False))
+        self.assertEqual(native_qa.asked(PRIVACY)[0], 'privacy-read')
+        self.assertEqual(native_qa.asked(ACCEPTED)[0], 'privacy-accepted')
+        self.assertIsNone(native_qa.asked(MAP))
+
+    def test_the_map_and_the_chat_are_told_apart(self):
+        search = node(kind='EditText', hint='Buscar', box=(50, 100, 700, 180))
+        self.assertEqual(native_qa.on_map(MAP, 'Boro'), ([PORTRAIT], [BAR]))
+        self.assertIsNone(native_qa.writing_field([search, *MAP], 'Boro'))
+        self.assertEqual(native_qa.writing_field(CHAT, 'Boro').hint, 'Pregúntale a Boro')
+        self.assertEqual(native_qa.on_map([node('Barrio Boro'), node('Boro. x', package='com.other')], 'Boro'), ([], []))
+
+    def test_the_old_name_is_found_wherever_it_is(self):
+        for old in (node('Habla con Jarvis'), node(tip='JARVIS'), node(kind='EditText', hint='Pregunta a Jarvis')):
+            self.assertEqual(len(native_qa.other_name([*MAP, old], 'Boro')), 1)
+            self.assertEqual(native_qa.other_name([old], 'Jarvis'), [])
+        self.assertEqual(native_qa.other_name([node('Jarvis', package='com.other')], 'Boro'), [])
+
+    def test_a_late_privacy_notice_is_still_answered(self):
+        allow = [dialog('permission_allow_button')]
+        with FakePhone(MAP, MAP, allow, PRIVACY, ACCEPTED, MAP) as phone:
+            self.assertEqual(native_qa.reach_map(phone, 'Boro'),
+                             ['permission-accepted', 'privacy-read', 'privacy-accepted'])
+
+    def test_a_map_without_the_guide_is_never_good(self):
+        for screen in ([node('Taxi')], [], [node('Jarvis · Escuchando')]):
+            with FakePhone(screen) as phone, self.assertRaisesRegex(RuntimeError, 'not on the map'):
+                native_qa.reach_map(phone, 'Boro')
+
+    def test_a_page_of_the_settings_is_closed(self):
+        with FakePhone(*[[node('Ajustes', package='com.android.settings')]]*4, MAP) as phone:
+            self.assertIn('another-app-closed', native_qa.reach_map(phone, 'Boro', fresh=False))
+            self.assertEqual(phone.touched, ['KEYCODE_BACK'])
+
+    def test_a_release_needs_his_portrait_his_chat_and_one_name(self):
+        with FakePhone(MAP, touched=CHAT) as phone:
+            native_qa.meet_guide(phone, 'Boro')
+            self.assertEqual(phone.touched, [PORTRAIT.label])
+        with FakePhone([node('Taxi'), BAR]) as phone, self.assertRaisesRegex(RuntimeError, 'not on the map'):
+            native_qa.meet_guide(phone, 'Boro')
+        with FakePhone(MAP) as phone, self.assertRaisesRegex(RuntimeError, 'did not open'):
+            native_qa.meet_guide(phone, 'Boro')
+        for before, after in ((MAP, [*CHAT, node('Soy Jarvis')]), ([*MAP, node('Llama a Jarvis')], CHAT)):
+            with FakePhone(before, touched=after) as phone, self.assertRaisesRegex(RuntimeError, 'still calls'):
+                native_qa.meet_guide(phone, 'Boro')
+
+
+class Checks(unittest.TestCase):
+    def test_a_control_under_his_portrait_is_found(self):
+        zoom = node('Acercar', (700, 1100, 780, 1180))
+        screen = node('', (0, 0, 800, 1900))
+        around = node('', (500, 900, 800, 1300))
+        self.assertEqual(driver.covered([*MAP, screen, around], 'Boro', 800), [])
+        self.assertEqual(driver.covered([*MAP, screen, zoom], 'Boro', 800), ['Acercar'])
+        self.assertEqual(driver.covered([*MAP, node('Rótulo', (700, 1100, 780, 1180), touch=False)], 'Boro', 800), [])
+
+    def test_what_cannot_be_reached_sideways_is_found(self):
+        self.assertEqual(driver.outside(CHAT, 1800, 800), ['Pregúntale a Boro', 'Enviar'])
+        self.assertEqual(driver.outside(CHAT, 800, 1800), [])
+
+    def test_sound_is_told_from_silence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'sound'
+            file.write_bytes(array.array('h', [0]*16000+[3000, -3000]*8000).tobytes()+b'\0')
+            self.assertEqual(driver.loud(file), 1.0)
+
+    def test_the_apologies_of_the_app_are_not_answers(self):
+        for text in ('Boro no está disponible en este momento. Inténtalo en unos minutos',
+                     'The connection to Boro dropped. Check your internet and ask me again.',
+                     'La réponse a pris plus de temps que prévu et n’est pas arrivée.'):
+            self.assertTrue(driver.PROBLEM.search(text), text)
+        self.assertIsNone(driver.PROBLEM.search('La Torre del Reloj se terminó en 1682 y es el símbolo de Popayán.'))
+
+    def test_a_native_crash_of_an_old_android_counts(self):
+        text = '12-22 10:00:00.000 9 9 F DEBUG   : pid: 9, tid: 9, name: 1.ui  >>> com.gopluss.tourmapsgo <<<'
+        self.assertTrue(native_qa.target_crash_output(text))
+        self.assertFalse(native_qa.target_crash_output(text.replace('tourmapsgo', 'other')))
+
+
+class Table(unittest.TestCase):
+    def result(self, **changed):
+        checks = {name: {'good': True, 'detail': ''} for name in matrix.COLUMNS}
+        checks.update({name.replace('_', '-'): value for name, value in changed.items()})
+        return {'name': 'android-16-normal', 'checks': {k: v for k, v in checks.items() if v}, 'memory_map': 300,
+                'memory_chat': 380, 'flutter': {}, 'answer': 'Hola | <b>'}
+
+    def told(self, result):
+        return matrix.table_text({'guide': 'Boro', 'devices': ['android-16-normal']}, {result['name']: result} if result else {})
+
+    def test_only_a_complete_phone_passes(self):
+        text, bad = self.told(self.result())
+        self.assertEqual(bad, 0)
+        self.assertIn('300 → 380 MB', text)
+        self.assertIn('«Hola b »', text.replace('  ', ' '))
+        self.assertEqual(self.told(self.result(oye_boro={'good': None, 'detail': 'sin micrófono'}))[1], 0)
+        for broken in (self.result(gira={'good': False, 'detail': 'x'}), self.result(gira={'good': None, 'detail': ''}),
+                       self.result(sin_cierres=None), self.result(habla=None)):
+            self.assertEqual(self.told(broken)[1], 1)
+
+    def test_a_phone_that_never_reported_is_not_forgotten(self):
+        text, bad = self.told(None)
+        self.assertEqual(bad, 1)
+        self.assertIn('**falta**', text)
+
+
+if __name__ == '__main__':
+    unittest.main()
