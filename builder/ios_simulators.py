@@ -636,7 +636,7 @@ def waited(folder, problem=None):
             continue
         quiet_for, lost = silence(folder, since['at'], until['at']), until['at'] - since['at'] - until['guide'] + since['guide']
         # The guide was already sounding: a Mac that did not hear it then was not recording.
-        if quiet_for and silence(folder, since['at'] - 2, since['at']) > 1:
+        if quiet_for and (silence(folder, since['at'] - 2, since['at']) or 0) > 1:
             quiet_for = None
         tell(not closed and lost < .5 and (quiet_for or 0) < .5, event,
              f'{meaning}: its sound session closed {closed} times under the guide, which was '
@@ -665,8 +665,9 @@ def silence(folder, since, until):
     except (OSError, ValueError):
         return None
     waves = [[turn(math.pi * i / 8) for i in range(320)] for turn in (math.sin, math.cos)]
-    pieces = (samples[i * 320:(i + 1) * 320] for i in range(max(0, int((since - start) * 50)), max(0, int((until - start) * 50))))
-    return sum(math.hypot(*(sum(map(operator.mul, x, y)) for y in waves)) < 300 * 160 for x in pieces) / 50
+    pieces = [samples[i * 320:(i + 1) * 320] for i in range(max(0, int((since - start) * 50)), max(0, int((until - start) * 50)))
+              if not deaf(folder, start + i / 50)]
+    return sum(math.hypot(*(sum(map(operator.mul, x, y)) for y in waves)) < 300 * 160 for x in pieces) / 50 if pieces else None
 
 
 def listen(folder):
@@ -679,6 +680,12 @@ def listen(folder):
                             stdout=(PRIVATE / 'sound.log').open('a'), stderr=subprocess.STDOUT)
 
 
+def deaf(folder, at):
+    """Whether this Mac had stopped hearing the phone then: builder/ios_simulators_sound.swift tells it."""
+    file = folder / 'deaf.txt'
+    return file.is_file() and any(float(a) <= at < float(b) for a, b in map(str.split, file.read_text().splitlines()))
+
+
 def heard(folder, since, until):
     """Share of that moment, in tenths of a second, in which something sounded. None: it was not recorded."""
     try:
@@ -688,7 +695,7 @@ def heard(folder, since, until):
             samples = array.array('h', file.read(int((until - since) * 16000) * 2))
     except (OSError, ValueError):
         return None
-    pieces = [samples[i:i + 1600] for i in range(0, len(samples), 1600)]
+    pieces = [samples[i:i + 1600] for i in range(0, len(samples), 1600) if not deaf(folder, max(since, start) + i / 16000)]
     return sum(max(map(abs, x)) > 300 for x in pieces) / len(pieces) if pieces else None
 
 

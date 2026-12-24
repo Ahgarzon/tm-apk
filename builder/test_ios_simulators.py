@@ -165,7 +165,7 @@ class Hearing(unittest.TestCase):
 
 class Listener(unittest.TestCase):
     """What the phone wrote down while the guide of a place sounded, from second 1000 on."""
-    def judged(self, closes=('place', 'leave'), options=0x29, silent=(), deaf=()):
+    def judged(self, closes=('place', 'leave'), options=0x29, silent=(), deaf=(), missed=''):
         app, now, sound = [{'what': 'session', 'open': True, 'options': options, 'at': 1000}], 1000, ['before' not in silent]
         for event in ('turn', 'error', 'covered', 'place', 'leave'):
             app.append({'what': 'leave' if event == 'leave' else 'during', 'at': now, 'guide': now - 1000,
@@ -186,6 +186,7 @@ class Listener(unittest.TestCase):
             with wave.open(str(folder / 'guide.wav')) as file:
                 note = file.readframes(file.getnframes())
             (folder / 'sound.txt').write_text('998.0\n')
+            (folder / 'deaf.txt').write_text(missed)
             (folder / 'sound.pcm').write_bytes(b''.join(note if x else bytes(len(note)) for x in sound))
             lines, code = simulators.waited(folder)
             (folder / 'sound.txt').unlink()
@@ -201,6 +202,14 @@ class Listener(unittest.TestCase):
         lines, code = self.judged(silent=('before', 'turn', 'error'))
         self.assertEqual((code, sum('was not recorded' in x for x in lines)), (0, 2), lines)
         self.assertEqual(self.judged(silent=('before', 'turn'), closes=('turn', 'place', 'leave'))[1], 1)
+
+    def test_a_mac_that_goes_deaf_for_a_moment_only_answers_for_the_rest(self):
+        silent = {'silent': ('turn', 'error')}  # from 1000 to 1004
+        lines, code = self.judged(**silent, missed='900.0 901.0\n1000.0 1004.0\n')
+        self.assertEqual((code, sum('was not recorded' in x for x in lines)), (0, 2), lines)
+        lines, code = self.judged(**silent, missed='1000.0 1003.0\n')
+        self.assertEqual((code, [x.split()[1] for x in lines if x.startswith('BAD')]), (1, ['error']), lines)
+        self.assertIn('was silent 1.00 s', lines[1])
 
     def test_not_well_when_somebody_does(self):
         for wrong, name in (({'closes': ('turn', 'place', 'leave')}, 'turn'), ({'closes': ('error', 'place', 'leave')}, 'error'),
@@ -270,7 +279,9 @@ class Result(unittest.TestCase):
             (folder / 'sound.txt').write_text('1000.0\n')
             (folder / 'sound.pcm').write_bytes(array.array('h', [0] * 16000 + [9000, -9000] * 8000 + [0] * 16000).tobytes())
             loud, half, quiet = (simulators.heard(folder, *x) for x in ((1001, 1002), (1000.5, 1001.5), (1002, 1003)))
-        self.assertEqual((loud, half, quiet), (1, .5, 0))
+            (folder / 'deaf.txt').write_text('1000.0 1001.0\n1002.0 1003.0\n')  # then this Mac was not hearing
+            missed = [simulators.heard(folder, *x) for x in ((1000.5, 1001.5), (1002, 1003))]
+        self.assertEqual((loud, half, quiet, missed), (1, .5, 0, [1, None]))
         for share, code, note in ((loud, 0, 0), (quiet, 1, 0), (None, 0, 1)):
             lines, result = simulators.summary({**REPORT, 'steps': [{**STEP, 'heard': share}]})
             self.assertEqual((result, sum('did not record the sound' in x for x in lines)), (code, note))
