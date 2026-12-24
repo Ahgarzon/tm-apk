@@ -638,7 +638,8 @@ def waited(folder, problem=None):
         # The guide was already sounding: a Mac that did not hear it then was not recording.
         if quiet_for and (silence(folder, since['at'] - 2, since['at']) or 0) > 1:
             quiet_for = None
-        tell(not closed and lost < .5 and (quiet_for or 0) < .5, event,
+        # An Intel Mac loses crumbs of the sound: up to half a second in one of these.
+        tell(not closed and lost < .5 and (quiet_for or 0) < 1, event,
              f'{meaning}: its sound session closed {closed} times under the guide, which was '
              + ('not recorded' if quiet_for is None else f'silent {quiet_for:.2f} s') + f' and lost {max(0, lost):.2f} s',
              f'it cuts the guide of a place when {meaning}')
