@@ -21,8 +21,8 @@ REPORT = {'finished': True, 'steps': [STEP], 'pictures': [{'name': 'map', 'taken
 
 
 class Workflow(unittest.TestCase):
-    def test_only_the_owner_starts_it_and_it_only_reads(self):
-        self.assertIn("if: github.actor_id == '114458437' && github.triggering_actor == github.actor", WORKFLOW)
+    def test_only_the_team_starts_it_and_it_only_reads(self):
+        self.assertIn("if: (github.actor_id == '114458437' || github.actor_id == '340242138') && github.triggering_actor == github.actor", WORKFLOW)
         self.assertIn('permissions:\n  contents: read\n', WORKFLOW)
         self.assertNotIn('pull_request', WORKFLOW)
         self.assertIn('walk:\n    needs: check\n', WORKFLOW)
