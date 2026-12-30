@@ -19,7 +19,8 @@ import subprocess
 import sys
 import zipfile
 
-OWNER_ID = '114458437'
+# Ahgarzon and jamesvidaltourmaps, the same two of team_requests.py.
+TEAM_IDS = ('114458437', '340242138')
 REQUEST = Path(__file__).with_name('requests') / 'android-matrix.json'
 
 
@@ -47,8 +48,8 @@ DEVICES = {
 
 def check_request(environ, asked):
     """Who asks and what for, before anything runs. Returns the plan without secrets."""
-    if environ.get('GITHUB_ACTOR_ID') != OWNER_ID or environ.get('GITHUB_REPOSITORY') != 'Ahgarzon/tm-apk':
-        raise ValueError('Only the owner of the builder may start the matrix')
+    if environ.get('GITHUB_ACTOR_ID') not in TEAM_IDS or environ.get('GITHUB_REPOSITORY') != 'Ahgarzon/tm-apk':
+        raise ValueError('Only the TourMaps team may start the matrix')
     if set(asked) - {'source_commit', 'guide', 'question', 'devices', 'update_from', 'apk_run',
                      'published_candidate', 'published_public'}:
         raise ValueError('Unknown field in the request')

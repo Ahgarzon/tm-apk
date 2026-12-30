@@ -14,8 +14,8 @@ permissions:
   contents: read
 jobs:
   check:
-    # Only Ahgarzon, also when somebody repeats a run.
-    if: github.actor_id == '114458437' && github.triggering_actor == github.actor
+    # Only Ahgarzon and jamesvidaltourmaps, also when somebody repeats a run.
+    if: (github.actor_id == '114458437' || github.actor_id == '340242138') && github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

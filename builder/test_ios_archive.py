@@ -11,12 +11,12 @@ SCRIPT = (ROOT / 'builder/build_ios_archive.sh').read_text()
 
 
 class IosArchive(unittest.TestCase):
-    def test_only_a_manual_run_of_main_by_the_owner_can_sign(self):
+    def test_only_a_manual_run_of_main_by_the_team_can_sign(self):
         triggers = FLOW.split('permissions:')[0]
         self.assertIn('workflow_dispatch:', triggers)
         for other in ('push:', 'pull_request', 'schedule:', 'issue_comment', 'workflow_run'):
             self.assertNotIn(other, triggers)
-        self.assertIn("github.actor_id == '114458437' && github.ref == 'refs/heads/main'", FLOW)
+        self.assertIn("(github.actor_id == '114458437' || github.actor_id == '340242138') && github.ref == 'refs/heads/main'", FLOW)
         self.assertIn('environment: ios-signing', FLOW)
         self.assertIn('runs-on: ${{ inputs.runner }}\n', FLOW)
         # Only standard images: larger runners are billed even in public repositories.

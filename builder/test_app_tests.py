@@ -34,9 +34,9 @@ def ended(number, result='success', hidden=False, skipped=False):
 
 
 class Workflow(unittest.TestCase):
-    def test_only_ahgarzon_starts_it_and_every_part_waits_for_that_check(self):
-        # 114458437 is the id GitHub gives for github.com/Ahgarzon.
-        self.assertIn("if: github.actor_id == '114458437' && github.triggering_actor == github.actor\n", FLOW)
+    def test_only_the_team_starts_it_and_every_part_waits_for_that_check(self):
+        # The ids GitHub gives for github.com/Ahgarzon and github.com/jamesvidaltourmaps.
+        self.assertIn("if: (github.actor_id == '114458437' || github.actor_id == '340242138') && github.triggering_actor == github.actor\n", FLOW)
         self.assertEqual(re.findall(r'^  (\w+):\n', FLOW.split('\njobs:\n')[1], re.M), ['check', 'test'])
         self.assertIn('  test:\n    needs: check\n', FLOW)
         triggers = FLOW.split('\npermissions:')[0]

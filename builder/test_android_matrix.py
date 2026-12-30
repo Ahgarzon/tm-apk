@@ -16,7 +16,7 @@ from native_qa import Node, PACKAGE
 
 HERE = Path(__file__).parent
 WORKFLOW = (HERE.parent / '.github/workflows/android-matrix.yml').read_text(encoding='utf-8')
-OWNER = {'GITHUB_ACTOR_ID': matrix.OWNER_ID, 'GITHUB_REPOSITORY': 'Ahgarzon/tm-apk'}
+OWNER = {'GITHUB_ACTOR_ID': matrix.TEAM_IDS[0], 'GITHUB_REPOSITORY': 'Ahgarzon/tm-apk'}
 COMMIT = {'source_commit': 'a'*40}
 
 
@@ -84,6 +84,7 @@ class FakePhone:
 class Request(unittest.TestCase):
     def test_only_the_owner_asks_and_for_one_thing(self):
         plan = matrix.check_request(OWNER, COMMIT)
+        self.assertEqual(matrix.check_request({**OWNER, 'GITHUB_ACTOR_ID': matrix.TEAM_IDS[1]}, COMMIT), plan)
         self.assertEqual((plan['guide'], plan['question'], plan['update_from'], plan['devices']),
                          ('Boro', True, 95, list(matrix.DEVICES)))
         for environ in ({**OWNER, 'GITHUB_ACTOR_ID': '1'}, {**OWNER, 'GITHUB_REPOSITORY': 'other/tm-apk'}, {}):
@@ -113,7 +114,7 @@ class Request(unittest.TestCase):
     def test_the_workflow_is_free_bounded_and_keeps_its_secrets(self):
         self.assertIn('max-parallel: 8', WORKFLOW)
         self.assertEqual(set(re.findall(r'runs-on: (\S+)', WORKFLOW)), {'ubuntu-24.04'})
-        self.assertIn("github.actor_id == '"+matrix.OWNER_ID+"'", WORKFLOW)
+        self.assertEqual(re.findall(r"github\.actor_id == '(\d+)'", WORKFLOW), list(matrix.TEAM_IDS))
         self.assertEqual(set(re.findall(r'retention-days: (\d+)', WORKFLOW)), {'3'})
         for action in re.findall(r'uses: (\S+)', WORKFLOW):
             self.assertRegex(action, r'@[0-9a-f]{40}$')
